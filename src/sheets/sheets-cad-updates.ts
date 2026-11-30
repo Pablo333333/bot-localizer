@@ -463,7 +463,15 @@ export function buildCadPropertyUpdates(
     getExisting,
   );
 
-  const target = String(cad.target_contact || '').trim();
+  const targetRaw = String(cad.target_contact || '').trim().toLowerCase();
+  const target =
+    targetRaw === 'contacto_1' || targetRaw === 'telefono_contacto_1'
+      ? 'contacto_1'
+      : targetRaw === 'contacto_2' || targetRaw === 'telefono_contacto_2'
+        ? 'contacto_2'
+        : targetRaw === 'contacto_3' || targetRaw === 'telefono_contacto_3'
+          ? 'contacto_3'
+          : '';
   if (target === 'contacto_1') {
     pickIfChanged(out, 'Nombre contacto1', val(cad.nombre_contacto_1 || cad.nombre_contacto), getExisting);
     pickIfChanged(out, 'Contacto1 con', val(cad.contacto_1_con), getExisting);

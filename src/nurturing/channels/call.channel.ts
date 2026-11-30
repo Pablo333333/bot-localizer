@@ -226,7 +226,10 @@ export class CallChannel implements NurturingChannel {
         );
         return {};
       }
-      return buildFollowupSheetVariables(located.row, { phoneE164 });
+      return {
+        ...buildFollowupSheetVariables(located.row, { phoneE164 }),
+        sheet_row_number: String(located.row.rowNumber),
+      };
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);
       this.logger.warn(

@@ -5,6 +5,7 @@ import { RetellWebhookGuard } from './retell-webhook.guard';
 
 function makeContext(req: {
   headers?: Record<string, string | undefined>;
+  query?: Record<string, string | undefined>;
   rawBody?: Buffer | string;
   body?: unknown;
   path?: string;
@@ -13,6 +14,7 @@ function makeContext(req: {
     switchToHttp: () => ({
       getRequest: () => ({
         headers: req.headers ?? {},
+        query: req.query ?? {},
         rawBody: req.rawBody,
         body: req.body,
         path: req.path ?? '/webhooks/retell',
@@ -129,5 +131,70 @@ describe('RetellWebhookGuard', () => {
     await expect(guard.canActivate(makeContext({}))).rejects.toThrow(
       UnauthorizedException,
     );
+  });
+
+  it('permite un webhook con secreto en query param ?secret=... (webhook_url de Retell)', async () => {
+    const guard = makeGuard({
+      RETELL_API_KEY: apiKey,
+      RETELL_WEBHOOK_SECRET: webhookSecret,
+    });
+
+    await expect(
+      guard.canActivate(
+        makeContext({
+          query: { secret: webhookSecret },
+          headers: { 'x-retell-signature': 'v=1,d=firma_otra_key' },
+        }),
+      ),
+    ).resolves.toBe(true);
+  });
+
+  it('permite un webhook con secreto en query param ?token=...', async () => {
+    const guard = makeGuard({
+      RETELL_WEBHOOK_SECRET: webhookSecret,
+    });
+
+    await expect(
+      guard.canActivate(
+        makeContext({
+          query: { token: webhookSecret },
+        }),
+      ),
+    ).resolves.toBe(true);
+  });
+
+  it('rechaza con 401 si query ?secret=... no coincide', async () => {
+    const guard = makeGuard({
+      RETELL_API_KEY: apiKey,
+      RETELL_WEBHOOK_SECRET: webhookSecret,
+    });
+
+    await expect(
+      guard.canActivate(
+        makeContext({
+          query: { secret: 'wrong_secret' },
+        }),
+      ),
+    ).rejects.toThrow(UnauthorizedException);
+  });
+
+  it('verifica x-retell-signature con RETELL_WEBHOOK_SIGNING_KEY aunque RETELL_API_KEY sea otra key', async () => {
+    const primaryWorkspaceKey = 'key_primary_workspace_99999';
+    const guard = makeGuard({
+      RETELL_API_KEY: apiKey,
+      RETELL_WEBHOOK_SIGNING_KEY: primaryWorkspaceKey,
+    });
+    const payload = JSON.stringify({ event: 'call_analyzed', call: { call_id: 'c9' } });
+    const signature = await Retell.sign(payload, primaryWorkspaceKey);
+
+    await expect(
+      guard.canActivate(
+        makeContext({
+          headers: { 'x-retell-signature': signature },
+          rawBody: Buffer.from(payload, 'utf8'),
+          body: JSON.parse(payload),
+        }),
+      ),
+    ).resolves.toBe(true);
   });
 });

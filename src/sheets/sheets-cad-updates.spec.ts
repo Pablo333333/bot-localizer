@@ -348,6 +348,19 @@ describe('buildCadPropertyUpdates', () => {
     expect(kept['Modalidad de Traspaso']).toBe('Venta con inmueble');
   });
 
+  it('mapea target_contact en formato enum Retell (telefono_contacto_2)', () => {
+    const updates = buildCadPropertyUpdates(
+      {
+        target_contact: 'telefono_contacto_2',
+        nombre_contacto_2: 'Carlos Ruiz',
+        contacto_2_por: 'WhatsApp',
+      },
+      () => '',
+    );
+    expect(updates['Nombre contacto2']).toBe('Carlos Ruiz');
+    expect(updates['Contacto2 por']).toBe('WhatsApp');
+  });
+
   it('no escribe fechas ni timestamps en URL imagen', () => {
     const updates = buildCadPropertyUpdates(
       {

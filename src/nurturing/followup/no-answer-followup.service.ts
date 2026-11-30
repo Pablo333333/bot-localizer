@@ -58,6 +58,11 @@ import {
 } from './lead-sms-content-vars';
 import { resolveRetellLeadPhone } from './retell-call-phone';
 import { lockPhase3Key } from '../engine/pg-advisory-lock';
+import {
+  classifyRetellCall,
+  extractSheetRowHintFromCall,
+} from './call-owner-classification';
+import { formatMadridDateTime } from '../nurturing-fast-delay';
 
 /**
  * Retell outbound / follow-up (Fase 3):
@@ -83,7 +88,7 @@ export class NoAnswerFollowupService {
 
   async handleOutboundCallAnalyzed(
     callData: Record<string, any>,
-    options?: { eventType?: string },
+    options?: { eventType?: string; isInboundCall?: boolean },
   ): Promise<{
     outcome: CallOutcome;
     phase: NurturingCallPhase;
@@ -202,8 +207,90 @@ export class NoAnswerFollowupService {
     }
 
     const lead = await this.findOrCreateLeadFromCall(phoneRaw, callData, outcome);
+    const hintRowNumber =
+      extractSheetRowHintFromCall(callData) ?? lead.sheetsRowNumber;
+    if (
+      hintRowNumber != null &&
+      lead.sheetsRowNumber == null
+    ) {
+      await this.prisma.lead
+        .update({
+          where: { id: lead.id },
+          data: { sheetsRowNumber: hintRowNumber },
+        })
+        .catch(() => undefined);
+    }
 
-    if (callSaysPropertyUnavailable(callData)) {
+    const isAnalyzedEvent = options?.eventType === 'call_analyzed';
+    const ownerCallClass = isAnalyzedEvent
+      ? classifyRetellCall(callData)
+      : null;
+
+    if (
+      ownerCallClass?.classification === 'NO_CONTACTAR'
+    ) {
+      const stopped = await this.enrollments.stopActiveForLead(
+        lead.id,
+        'call_no_contactar',
+      );
+      await this.leads.updateStatus(lead.id, {
+        status: LeadStatus.CERRADO,
+        reason: 'call_no_contactar',
+      });
+      if (callData.call_id) {
+        await this.claimCallHandling(lead.id, String(callData.call_id));
+      }
+      await this.prisma.lead.update({
+        where: { id: lead.id },
+        data: {
+          metadata: {
+            ...((lead.metadata as object) || {}),
+            doNotContact: true,
+            opt_out_at: new Date().toISOString(),
+            owner_classification: 'NO_CONTACTAR',
+            owner_classification_motive: ownerCallClass.motive,
+            last_call_id: callData.call_id,
+            last_outcome: 'no_contactar',
+            nurturing_suppressed: 'no_contactar',
+            ...(callData.call_id
+              ? { nurturing_handled_call_id: String(callData.call_id) }
+              : {}),
+          },
+        },
+      });
+      this.logger.log(
+        `[FASE3][NO CONTACTAR] lead=${lead.id} opt-out en llamada — secuencias paradas=${stopped}. call=${callData.call_id || '?'}`,
+      );
+      if (this.sheets && lead.phone) {
+        void this.sheets
+          .updateTraceabilityByPhone(
+            lead.phone,
+            {
+              estadoLead: 'No contactar',
+              proximoSeguimiento: 'Cancelado (no contactar)',
+              motivoDisponibilidad: ownerCallClass.motive,
+            },
+            hintRowNumber,
+          )
+          .catch(() => undefined);
+      }
+      return {
+        outcome: CallOutcome.EXPLICIT_REJECTION,
+        phase: 'unknown',
+        whatsappSent: false,
+        smsSent: false,
+        enrolled: false,
+        markedIlocalizable: false,
+        leadId: lead.id,
+      };
+    }
+
+    if (
+      ownerCallClass?.classification === 'NO_DISPONIBLE' ||
+      callSaysPropertyUnavailable(callData)
+    ) {
+      const motive =
+        ownerCallClass?.motive || 'Confirmado no disponible en llamada';
       const stopped = await this.enrollments.stopActiveForLead(
         lead.id,
         'inmueble_no_disponible',
@@ -220,6 +307,9 @@ export class NoAnswerFollowupService {
         data: {
           metadata: {
             ...((lead.metadata as object) || {}),
+            disponibilidad: 'NO',
+            owner_classification: 'NO_DISPONIBLE',
+            owner_classification_motive: motive,
             last_call_id: callData.call_id,
             last_outcome: 'inmueble_no_disponible',
             last_phase: 'unavailable',
@@ -231,7 +321,7 @@ export class NoAnswerFollowupService {
         },
       });
       this.logger.log(
-        `[FASE3][NO DISPONIBLE] lead=${lead.id} columna H=NO — secuencias paradas=${stopped}. Sin WhatsApp, sin SMS y sin T+7/T+10. call=${callData.call_id || '?'}`,
+        `[FASE3][NO DISPONIBLE] lead=${lead.id} columna H=NO motivo="${motive}" — secuencias paradas=${stopped}. Sin WhatsApp, sin SMS y sin T+7/T+10. call=${callData.call_id || '?'}`,
       );
       if (this.sheets && lead.phone) {
         void this.sheets
@@ -239,13 +329,196 @@ export class NoAnswerFollowupService {
             lead.phone,
             {
               estadoLead: 'No disponible',
-              proximoSeguimiento: 'Finalizado (no disponible)',
-              motivoDisponibilidad: 'Confirmado no disponible en llamada',
+              proximoSeguimiento: 'Cancelado (no disponible)',
+              motivoDisponibilidad: motive,
             },
-            lead.sheetsRowNumber,
+            hintRowNumber,
           )
           .catch(() => undefined);
       }
+      return {
+        outcome,
+        phase: 'unknown',
+        whatsappSent: false,
+        smsSent: false,
+        enrolled: false,
+        markedIlocalizable: false,
+        leadId: lead.id,
+      };
+    }
+
+    if (ownerCallClass?.classification === 'NO_INTERESADO') {
+      const stopped = await this.enrollments.stopActiveForLead(
+        lead.id,
+        'call_no_interesado',
+      );
+      await this.leads.updateStatus(lead.id, {
+        status: LeadStatus.CERRADO,
+        reason: 'call_no_interesado',
+      });
+      if (callData.call_id) {
+        await this.claimCallHandling(lead.id, String(callData.call_id));
+      }
+      await this.prisma.lead.update({
+        where: { id: lead.id },
+        data: {
+          metadata: {
+            ...((lead.metadata as object) || {}),
+            commercial_rejection: true,
+            no_interesado: true,
+            commercial_rejection_reason: ownerCallClass.motive,
+            owner_classification: 'NO_INTERESADO',
+            owner_classification_motive: ownerCallClass.motive,
+            last_call_id: callData.call_id,
+            last_outcome: 'no_interesado',
+            nurturing_suppressed: 'no_interesado',
+            ...(callData.call_id
+              ? { nurturing_handled_call_id: String(callData.call_id) }
+              : {}),
+          },
+        },
+      });
+      this.logger.log(
+        `[FASE3][NO INTERESADO] lead=${lead.id} rechazo comercial sin marcar no disponible — secuencias paradas=${stopped}. call=${callData.call_id || '?'}`,
+      );
+      if (this.sheets && lead.phone) {
+        void this.sheets
+          .updateTraceabilityByPhone(
+            lead.phone,
+            {
+              estadoLead: 'No interesado',
+              proximoSeguimiento: 'Cancelado (no interesado)',
+              motivoDisponibilidad: ownerCallClass.motive,
+            },
+            hintRowNumber,
+          )
+          .catch(() => undefined);
+      }
+      return {
+        outcome: CallOutcome.EXPLICIT_REJECTION,
+        phase: 'unknown',
+        whatsappSent: false,
+        smsSent: false,
+        enrolled: false,
+        markedIlocalizable: false,
+        leadId: lead.id,
+      };
+    }
+
+    if (ownerCallClass?.classification === 'DISPONIBLE') {
+      const stopped = await this.enrollments.stopActiveForLead(
+        lead.id,
+        'call_disponible',
+      );
+      if (
+        lead.status !== LeadStatus.CITA_PROGRAMADA &&
+        lead.status !== LeadStatus.CERRADO
+      ) {
+        await this.leads.updateStatus(lead.id, {
+          status: LeadStatus.INTERESADO,
+          reason: 'call_disponible',
+        });
+      }
+      if (callData.call_id) {
+        await this.claimCallHandling(lead.id, String(callData.call_id));
+      }
+      await this.prisma.lead.update({
+        where: { id: lead.id },
+        data: {
+          metadata: {
+            ...((lead.metadata as object) || {}),
+            disponibilidad: 'SI',
+            owner_classification: 'DISPONIBLE',
+            owner_classification_motive: ownerCallClass.motive,
+            last_call_id: callData.call_id,
+            last_outcome: 'disponible',
+            ...(callData.call_id
+              ? { nurturing_handled_call_id: String(callData.call_id) }
+              : {}),
+          },
+        },
+      });
+      this.logger.log(
+        `[FASE3][DISPONIBLE] lead=${lead.id} confirmado disponible — seguimientos de localización detenidos=${stopped}. call=${callData.call_id || '?'}`,
+      );
+      if (this.sheets && lead.phone) {
+        void this.sheets
+          .updateTraceabilityByPhone(
+            lead.phone,
+            {
+              estadoLead: 'Disponible',
+              proximoSeguimiento: 'Cancelado (disponible)',
+              motivoDisponibilidad: ownerCallClass.motive,
+            },
+            hintRowNumber,
+          )
+          .catch(() => undefined);
+      }
+      return {
+        outcome: CallOutcome.ANSWERED_SUCCESS,
+        phase: 'unknown',
+        whatsappSent: false,
+        smsSent: false,
+        enrolled: false,
+        markedIlocalizable: false,
+        leadId: lead.id,
+      };
+    }
+
+    if (ownerCallClass?.classification === 'AMBIGUO') {
+      if (callData.call_id) {
+        await this.claimCallHandling(lead.id, String(callData.call_id));
+      }
+      await this.prisma.lead.update({
+        where: { id: lead.id },
+        data: {
+          metadata: {
+            ...((lead.metadata as object) || {}),
+            needs_manual_review: true,
+            owner_classification: 'AMBIGUO',
+            owner_classification_motive: ownerCallClass.motive,
+            last_ambiguous_at: new Date().toISOString(),
+            last_call_id: callData.call_id,
+            last_outcome: 'ambiguo',
+            ...(callData.call_id
+              ? { nurturing_handled_call_id: String(callData.call_id) }
+              : {}),
+          },
+        },
+      });
+      this.logger.log(
+        `[FASE3][AMBIGUO] lead=${lead.id} respuesta ambigua en llamada — sin cambios críticos, marcado para revisión. call=${callData.call_id || '?'}`,
+      );
+      if (this.sheets && lead.phone) {
+        void this.sheets
+          .updateTraceabilityByPhone(
+            lead.phone,
+            {
+              estadoLead: 'Pendiente revisión',
+              proximoSeguimiento: 'Pendiente revisión manual',
+              motivoDisponibilidad: ownerCallClass.motive,
+            },
+            hintRowNumber,
+          )
+          .catch(() => undefined);
+      }
+      return {
+        outcome,
+        phase: 'unknown',
+        whatsappSent: false,
+        smsSent: false,
+        enrolled: false,
+        markedIlocalizable: false,
+        leadId: lead.id,
+      };
+    }
+
+    // En llamadas inbound solo aplicamos las 5 clasificaciones de propietario arriba;
+    // nunca se enrolla una llamada entrante en reintentos outbound T+7/T+10.
+    if (options?.isInboundCall) {
+      this.logger.log(
+        `[FASE3][INBOUND] lead=${lead.id} sin clasificación explícita (${ownerCallClass?.classification ?? options?.eventType}) — no se enrolla seguimiento outbound.`,
+      );
       return {
         outcome,
         phase: 'unknown',
@@ -514,11 +787,29 @@ export class NoAnswerFollowupService {
     }
 
     if (plan.markIlocalizable) {
+      const attemptDateMadrid = formatMadridDateTime(new Date());
+      const stoppedDirect = await this.enrollments.stopActiveForLead(
+        lead.id,
+        't10_no_contact',
+      );
       const statusResult = await this.leads.updateStatus(lead.id, {
         status: LeadStatus.ILOCALIZABLE,
         reason: 't10_no_contact',
       });
       markedIlocalizable = true;
+      const totalStopped = stoppedDirect + statusResult.sequencesStopped;
+      const lastAttemptNote = `Ilocalizable tras 3 intentos (último: ${outcome} · ${attemptDateMadrid})`;
+      await this.prisma.lead.update({
+        where: { id: lead.id },
+        data: {
+          metadata: {
+            ...((lead.metadata as object) || {}),
+            ilocalizable_at: new Date().toISOString(),
+            last_attempt_at: attemptDateMadrid,
+            last_attempt_result: outcome,
+          },
+        },
+      });
       if (this.sheets && lead.phone) {
         void this.sheets
           .updateTraceabilityByPhone(
@@ -527,13 +818,14 @@ export class NoAnswerFollowupService {
               estadoLead: 'Ilocalizable',
               proximoSeguimiento: 'Finalizado (ilocalizable)',
               ilocalizable: 'SI',
+              motivoDisponibilidad: lastAttemptNote,
             },
-            lead.sheetsRowNumber,
+            hintRowNumber,
           )
           .catch(() => undefined);
       }
       this.logger.log(
-        `[FASE3][ESTADO] lead=${lead.id} → ILOCALIZABLE (llamada 3 sin contacto, outcome=${outcome}). Secuencia terminada, enrollments detenidos=${statusResult.sequencesStopped}.`,
+        `[FASE3][ESTADO] lead=${lead.id} → ILOCALIZABLE (llamada 3 sin contacto, outcome=${outcome}, fecha=${attemptDateMadrid}). Secuencia terminada, enrollments detenidos=${totalStopped}.`,
       );
     }
 

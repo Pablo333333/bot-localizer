@@ -59,7 +59,20 @@ describe('outbound-fase1-guard', () => {
     ).toMatch(/Disponibilidad/);
   });
 
-  it('doNotContact y enrollment bloquean en BD', () => {
+  it('doNotContact, ILOCALIZABLE y enrollment bloquean en BD y Sheet', () => {
+    expect(
+      fase1LeadHardBlockReason({
+        status: 'ilocalizable',
+      }),
+    ).toMatch(/ILOCALIZABLE/);
+    expect(
+      fase1SheetHardBlockReason(row({ Ilocalizable: 'SI' }), ['Ilocalizable']),
+    ).toMatch(/ILOCALIZABLE/);
+    expect(
+      fase1SheetHardBlockReason(row({ 'Estado lead': 'No contactar' }), [
+        'Estado lead',
+      ]),
+    ).toMatch(/No contactar/i);
     expect(
       fase1LeadHardBlockReason({
         metadata: { doNotContact: true },

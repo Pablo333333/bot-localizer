@@ -12,6 +12,7 @@ export const FASE1_MARKED_LLAMADO = new Set([
   'INTENTADO',
   'YES',
   'TRUE',
+  'ERROR',
 ]);
 
 type SheetRowLike = { get: (header: string) => unknown };
@@ -100,6 +101,23 @@ export function fase1SheetHardBlockReason(
   if (sheetRowSaysPropertyUnavailable(row, headerValues)) {
     return 'Disponibilidad = NO';
   }
+  const ilocalizable = String(row.get('Ilocalizable') ?? '')
+    .trim()
+    .toUpperCase();
+  if (ilocalizable === 'SI' || ilocalizable === 'SÍ' || ilocalizable === 'TRUE') {
+    return 'Contacto marcado como ILOCALIZABLE en Sheet';
+  }
+  const estadoLead = String(row.get('Estado lead') ?? '')
+    .trim()
+    .toLowerCase();
+  if (
+    estadoLead === 'ilocalizable' ||
+    estadoLead === 'no disponible' ||
+    estadoLead === 'no interesado' ||
+    estadoLead === 'no contactar'
+  ) {
+    return `Estado lead terminal en Sheet (${estadoLead})`;
+  }
   return null;
 }
 
@@ -107,6 +125,9 @@ export function fase1LeadHardBlockReason(
   lead: Fase1LeadGuardInput | null | undefined,
 ): string | null {
   if (!lead) return null;
+  if (lead.status === LeadStatus.ilocalizable) {
+    return 'Lead marcado como ILOCALIZABLE';
+  }
   if (isLeadDoNotContact(lead.metadata)) {
     return 'Lead con doNotContact / opt-out';
   }

@@ -1,6 +1,6 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
-import { Channel as PrismaChannel, Prisma } from '@prisma/client';
+import { Channel as PrismaChannel, LeadStatus as PrismaLeadStatus, Prisma } from '@prisma/client';
 import OpenAI from 'openai';
 import { PrismaService } from '../../prisma/prisma.service';
 import { SheetsService } from '../../sheets/sheets.service';
@@ -218,11 +218,16 @@ export class OwnerReplyService {
           actions.push(`sheet_disponibilidad_NO:${row.rowNumber}`);
         }
         for (const leadId of resolved.leadIds) {
-          await this.patchLeadMeta(leadId, {
-            owner_reply_intent: intent,
-            owner_reply_motive: motive,
-            disponibilidad: 'NO',
-          });
+          await this.patchLeadMeta(
+            leadId,
+            {
+              owner_reply_intent: intent,
+              owner_reply_motive: motive,
+              disponibilidad: 'NO',
+              nurturing_suppressed: 'inmueble_no_disponible',
+            },
+            PrismaLeadStatus.cerrado,
+          );
           const stopped = await this.enrollments.stopActiveForLead(
             leadId,
             `owner_reply:${intent}`,
@@ -237,23 +242,37 @@ export class OwnerReplyService {
           actions.push(`sheet_disponibilidad_SI:${row.rowNumber}`);
         }
         for (const leadId of resolved.leadIds) {
-          await this.patchLeadMeta(leadId, {
-            owner_reply_intent: intent,
-            owner_reply_motive: motive,
-            disponibilidad: 'SI',
-          });
-          actions.push(`lead_meta_disponible:${leadId}`);
+          await this.patchLeadMeta(
+            leadId,
+            {
+              owner_reply_intent: intent,
+              owner_reply_motive: motive,
+              disponibilidad: 'SI',
+            },
+            PrismaLeadStatus.interesado,
+          );
+          const stopped = await this.enrollments.stopActiveForLead(
+            leadId,
+            `owner_reply:${intent}`,
+          );
+          actions.push(
+            `lead_meta_disponible:${leadId}:stopped=${stopped}`,
+          );
         }
         break;
       }
       case 'NO_INTERESADO': {
         for (const leadId of resolved.leadIds) {
-          await this.patchLeadMeta(leadId, {
-            owner_reply_intent: intent,
-            commercial_rejection: true,
-            commercial_rejection_reason: motive,
-            no_interesado: true,
-          });
+          await this.patchLeadMeta(
+            leadId,
+            {
+              owner_reply_intent: intent,
+              commercial_rejection: true,
+              commercial_rejection_reason: motive,
+              no_interesado: true,
+            },
+            PrismaLeadStatus.cerrado,
+          );
           const stopped = await this.enrollments.stopActiveForLead(
             leadId,
             `owner_reply:${intent}`,
@@ -264,12 +283,16 @@ export class OwnerReplyService {
       }
       case 'NO_CONTACTAR': {
         for (const leadId of resolved.leadIds) {
-          await this.patchLeadMeta(leadId, {
-            doNotContact: true,
-            owner_reply_intent: intent,
-            owner_reply_motive: motive,
-            opt_out_at: new Date().toISOString(),
-          });
+          await this.patchLeadMeta(
+            leadId,
+            {
+              doNotContact: true,
+              owner_reply_intent: intent,
+              owner_reply_motive: motive,
+              opt_out_at: new Date().toISOString(),
+            },
+            PrismaLeadStatus.cerrado,
+          );
           const stopped = await this.enrollments.stopActiveForLead(
             leadId,
             `owner_reply:${intent}`,
@@ -284,6 +307,7 @@ export class OwnerReplyService {
           await this.patchLeadMeta(leadId, {
             owner_reply_last_ambiguous_at: new Date().toISOString(),
             owner_reply_last_message: motive,
+            needs_manual_review: true,
           });
         }
         actions.push('ambiguous_no_critical_writes');
@@ -336,11 +360,11 @@ export class OwnerReplyService {
       AMBIGUO: 'Pendiente revisión WA',
     };
     const nextByIntent: Record<OwnerReplyIntent, string | undefined> = {
-      NO_DISPONIBLE: 'Cancelado (WA)',
-      NO_INTERESADO: 'Cancelado (WA)',
-      NO_CONTACTAR: 'Cancelado (No contactar)',
-      DISPONIBLE: undefined,
-      AMBIGUO: undefined,
+      NO_DISPONIBLE: 'Cancelado (no disponible WA)',
+      NO_INTERESADO: 'Cancelado (no interesado WA)',
+      NO_CONTACTAR: 'Cancelado (no contactar WA)',
+      DISPONIBLE: 'Cancelado (disponible WA)',
+      AMBIGUO: 'Pendiente revisión manual',
     };
     try {
       await this.sheets.updateTraceabilityByPhone(
@@ -363,6 +387,7 @@ export class OwnerReplyService {
   private async patchLeadMeta(
     leadId: string,
     patch: Record<string, unknown>,
+    nextStatus?: PrismaLeadStatus,
   ): Promise<void> {
     const lead = await this.prisma.lead.findUnique({ where: { id: leadId } });
     if (!lead) return;
@@ -370,9 +395,22 @@ export class OwnerReplyService {
       ...((lead.metadata as Record<string, unknown> | null) || {}),
       ...patch,
     };
+    const shouldUpdateStatus =
+      nextStatus !== undefined &&
+      lead.status !== nextStatus &&
+      !(
+        nextStatus === PrismaLeadStatus.interesado &&
+        (lead.status === PrismaLeadStatus.cita_programada ||
+          lead.status === PrismaLeadStatus.cerrado)
+      );
     await this.prisma.lead.update({
       where: { id: leadId },
-      data: { metadata: meta as Prisma.InputJsonValue },
+      data: {
+        metadata: meta as Prisma.InputJsonValue,
+        ...(shouldUpdateStatus
+          ? { status: nextStatus, statusChangedAt: new Date() }
+          : {}),
+      },
     });
   }
 

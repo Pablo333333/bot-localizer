@@ -295,20 +295,36 @@ export class SheetsService implements OnModuleInit {
     return String(p || '').replace(/\D/g, '').replace(/^34/, '');
   }
 
-  async findLocalizadosRowByPhone(phoneCalled: string): Promise<{
+  async findLocalizadosRowByPhone(
+    phoneCalled: string,
+    hintRowNumber?: number | null,
+  ): Promise<{
     sheet: GoogleSpreadsheetWorksheet;
     row: IsolatedSheetRow;
   } | null> {
     const { sheet, rows } = await this.getAllRows('Localizados');
     const target = this.normalizePhoneDigits(phoneCalled);
-    const row = rows.find((r) => {
+    if (!target) return null;
+
+    const phoneMatches = (r: IsolatedSheetRow): boolean => {
       const tels = [
         r.get('Telefono1'),
         r.get('Telefono2'),
         r.get('Telefono3'),
+        r.get('Teléfono contacto1'),
+        r.get('Teléfono contacto 1'),
       ].map((v) => this.normalizePhoneDigits(v));
-      return target !== '' && tels.includes(target);
-    });
+      return tels.includes(target);
+    };
+
+    if (hintRowNumber != null && hintRowNumber >= 2) {
+      const hinted = rows.find((r) => r.rowNumber === hintRowNumber);
+      if (hinted && phoneMatches(hinted)) {
+        return { sheet, row: hinted };
+      }
+    }
+
+    const row = rows.find(phoneMatches);
     if (!row) return null;
     return { sheet, row };
   }
@@ -330,6 +346,7 @@ export class SheetsService implements OnModuleInit {
   async writeCallPropertyUpdates(
     phoneCalled: string,
     cad: RetellCad | undefined,
+    hintRowNumber?: number | null,
   ): Promise<{
     found: boolean;
     sheet?: GoogleSpreadsheetWorksheet;
@@ -339,7 +356,10 @@ export class SheetsService implements OnModuleInit {
     sheetCad: RetellCad;
     updates: Record<string, string>;
   }> {
-    const located = await this.findLocalizadosRowByPhone(phoneCalled);
+    const located = await this.findLocalizadosRowByPhone(
+      phoneCalled,
+      hintRowNumber,
+    );
     if (!located) {
       return { found: false, sheetCad: {}, updates: {} };
     }
@@ -885,27 +905,20 @@ export class SheetsService implements OnModuleInit {
     data: RetellPayload,
     publicadoWP?: string,
     wpPostId?: number | string,
+    hintRowNumber?: number | null,
+    safeCad?: RetellCad,
   ): Promise<void> {
-    const { sheet, rows } = await this.getAllRows('Localizados');
+    const located = await this.findLocalizadosRowByPhone(
+      phoneCalled,
+      hintRowNumber,
+    );
 
-    const normalizePhone = (p: any): string =>
-      String(p || '').replace(/\D/g, '').replace(/^34/, '');
-
-    const target = normalizePhone(phoneCalled);
-
-    const row = rows.find((r) => {
-      const tels = [
-        r.get('Telefono1'),
-        r.get('Telefono2'),
-        r.get('Telefono3'),
-      ].map(normalizePhone);
-      return target !== '' && tels.includes(target);
-    });
-
-    if (!row) {
+    if (!located) {
       this.logger.warn(`No se encontró ninguna fila para el teléfono: ${phoneCalled}`);
       return;
     }
+
+    const { sheet, row } = located;
 
     const now = new Date();
     const pad = (n: number) => n.toString().padStart(2, '0');
@@ -947,8 +960,11 @@ export class SheetsService implements OnModuleInit {
           : undefined,
     };
 
+    const cadForSheet =
+      safeCad !== undefined ? safeCad : data.call_analysis?.custom_analysis_data;
+
     const propertyUpdates = buildCadPropertyUpdates(
-      data.call_analysis?.custom_analysis_data,
+      cadForSheet,
       (header) => row.get(header),
       sheet.headerValues || [],
     );
@@ -1006,7 +1022,8 @@ export class SheetsService implements OnModuleInit {
       return;
     }
     cell.value = next;
-    await sheet.saveUpdatedCells();
+    await sheet.saveCells([cell]);
+    this.invalidateReadCache(sheet.title);
     this.logger.log(`[WP Post ID] header="${header}" ${a1} ← ${next}`);
   }
 
@@ -1039,7 +1056,7 @@ export class SheetsService implements OnModuleInit {
       return;
     }
     cell.value = next;
-    await sheet.saveUpdatedCells();
+    await sheet.saveCells([cell]);
     this.invalidateReadCache(sheet.title);
     this.logger.log(`[Propietario contactado?] header="${header}" ${a1} ← ${next}`);
   }

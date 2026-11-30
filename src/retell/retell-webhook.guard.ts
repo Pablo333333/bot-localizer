@@ -17,10 +17,12 @@ type RawBodyRequest = Request & { rawBody?: Buffer | string };
  *
  * Métodos aceptados (basta con que uno sea válido):
  * 1. Firma oficial de Retell en cabecera `x-retell-signature`, verificada con
- *    `Retell.verify(rawBody, RETELL_API_KEY, signature)` usando `rawBody: true`.
+ *    `Retell.verify(rawBody, key, signature)` usando `rawBody: true`.
+ *    Acepta múltiples claves candidatas: `RETELL_WEBHOOK_SIGNING_KEY`,
+ *    `RETELL_WEBHOOK_SIGNING_KEYS` (separadas por coma) y `RETELL_API_KEY`.
  * 2. Secreto compartido (`RETELL_WEBHOOK_SECRET` o, compat, `RETELL_TOOL_SECRET`)
- *    en una de estas cabeceras:
- *    `x-localicer-tool-key` | `x-retell-webhook-secret` | `x-api-key` | `Authorization: Bearer`.
+ *    en cabecera (`x-localicer-tool-key` | `x-retell-webhook-secret` | `x-api-key`
+ *    | `Authorization: Bearer`) o query param (`?secret=` | `?token=`).
  */
 @Injectable()
 export class RetellWebhookGuard implements CanActivate {
@@ -29,12 +31,12 @@ export class RetellWebhookGuard implements CanActivate {
   constructor(private readonly config: ConfigService) {}
 
   async canActivate(context: ExecutionContext): Promise<boolean> {
-    const apiKey = this.resolveRetellApiKey();
+    const signingKeys = this.resolveRetellSigningKeys();
     const expectedSecret = this.resolveExpectedSecret();
 
-    if (!apiKey && !expectedSecret) {
+    if (signingKeys.length === 0 && !expectedSecret) {
       this.logger.error(
-        'RETELL_API_KEY y RETELL_WEBHOOK_SECRET no configurados — se rechazan webhooks Retell',
+        'RETELL_API_KEY, RETELL_WEBHOOK_SIGNING_KEY y RETELL_WEBHOOK_SECRET no configurados — se rechazan webhooks Retell',
       );
       throw new UnauthorizedException(
         'Retell webhook authentication is not configured',
@@ -48,26 +50,45 @@ export class RetellWebhookGuard implements CanActivate {
       if (provided && this.safeEquals(provided, expectedSecret)) {
         return true;
       }
-    }
-
-    if (apiKey) {
-      const signature = this.extractRetellSignature(request);
-      if (
-        signature &&
-        (await this.verifyRetellSignature(request, apiKey, signature))
-      ) {
+      const querySecret = this.extractQuerySecret(request);
+      if (querySecret && this.safeEquals(querySecret, expectedSecret)) {
         return true;
       }
     }
 
+    const signature = this.extractRetellSignature(request);
+    if (signature && signingKeys.length > 0) {
+      for (const key of signingKeys) {
+        if (await this.verifyRetellSignature(request, key, signature)) {
+          return true;
+        }
+      }
+    }
+
     this.logger.warn(
-      `Webhook Retell no autorizado path=${request.path || request.url} hasSig=${Boolean(this.extractRetellSignature(request))} hasSecret=${Boolean(this.extractProvidedSecret(request))}`,
+      `Webhook Retell no autorizado path=${request.path || request.url} hasSig=${Boolean(signature)} hasSecret=${Boolean(this.extractProvidedSecret(request))} hasQuerySecret=${Boolean(this.extractQuerySecret(request))} signingKeys=${signingKeys.length}`,
     );
     throw new UnauthorizedException('Invalid Retell webhook signature or secret');
   }
 
-  private resolveRetellApiKey(): string {
-    return String(this.config.get('RETELL_API_KEY') ?? '').trim();
+  private resolveRetellSigningKeys(): string[] {
+    const keys: string[] = [];
+    const pushKey = (raw: unknown) => {
+      const s = String(raw ?? '').trim();
+      if (s && !keys.includes(s)) keys.push(s);
+    };
+
+    pushKey(this.config.get('RETELL_WEBHOOK_SIGNING_KEY'));
+    const multi = String(
+      this.config.get('RETELL_WEBHOOK_SIGNING_KEYS') ?? '',
+    ).trim();
+    if (multi) {
+      for (const part of multi.split(',')) {
+        pushKey(part);
+      }
+    }
+    pushKey(this.config.get('RETELL_API_KEY'));
+    return keys;
   }
 
   private resolveExpectedSecret(): string {
@@ -90,12 +111,28 @@ export class RetellWebhookGuard implements CanActivate {
     signature: string,
   ): Promise<boolean> {
     const rawBody = this.resolveRawBody(request);
-    if (!rawBody) return false;
-    try {
-      return Boolean(await Retell.verify(rawBody, apiKey, signature));
-    } catch {
-      return false;
+    if (rawBody) {
+      try {
+        if (await Retell.verify(rawBody, apiKey, signature)) {
+          return true;
+        }
+      } catch {
+        // try fallback below
+      }
     }
+    if (request.body !== undefined) {
+      const serialized = JSON.stringify(request.body);
+      if (serialized && serialized !== rawBody) {
+        try {
+          if (await Retell.verify(serialized, apiKey, signature)) {
+            return true;
+          }
+        } catch {
+          return false;
+        }
+      }
+    }
+    return false;
   }
 
   private resolveRawBody(request: RawBodyRequest): string {
@@ -119,7 +156,7 @@ export class RetellWebhookGuard implements CanActivate {
   }
 
   private extractProvidedSecret(request: RawBodyRequest): string | undefined {
-    const headers = request.headers;
+    const headers = request.headers || {};
     const candidates = [
       headers['x-localicer-tool-key'],
       headers['x-retell-webhook-secret'],
@@ -130,6 +167,18 @@ export class RetellWebhookGuard implements CanActivate {
           : undefined,
       ),
     ];
+    for (const raw of candidates) {
+      const value = Array.isArray(raw) ? raw[0] : raw;
+      if (typeof value === 'string' && value.trim()) {
+        return value.trim();
+      }
+    }
+    return undefined;
+  }
+
+  private extractQuerySecret(request: RawBodyRequest): string | undefined {
+    const query = (request.query || {}) as Record<string, unknown>;
+    const candidates = [query.secret, query.token];
     for (const raw of candidates) {
       const value = Array.isArray(raw) ? raw[0] : raw;
       if (typeof value === 'string' && value.trim()) {

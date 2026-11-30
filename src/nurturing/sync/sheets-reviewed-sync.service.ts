@@ -1,6 +1,7 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { Cron, CronExpression } from '@nestjs/schedule';
+import { createHash } from 'crypto';
 import { SheetsService } from '../../sheets/sheets.service';
 import type { IsolatedSheetRow } from '../../sheets/sheet-row-isolation';
 import {
@@ -70,6 +71,8 @@ type RowSyncResult =
 export class SheetsReviewedSyncService {
   private readonly logger = new Logger(SheetsReviewedSyncService.name);
   private running = false;
+  /** Evita re-actualizar cada 10 min posts pending que no cambiaron en Sheets. */
+  private readonly lastSyncedFingerprintByRow = new Map<number, string>();
 
   constructor(
     private readonly sheetsService: SheetsService,
@@ -370,13 +373,14 @@ export class SheetsReviewedSyncService {
     });
 
     return withWpCreateLock(lockKey, async () => {
-    // Bajo lock: releer ID_WP por si el webhook Retell acabó de crear el post.
+    // Bajo lock: releer la fila EXACTA por rowNumber (nunca por teléfono, que puede repetirse).
     let workingRow = row;
     try {
-      const located = phoneCell
-        ? await this.sheetsService.findLocalizadosRowByPhone(phoneCell)
-        : null;
-      if (located) workingRow = located.row;
+      const freshSheet = await this.sheetsService.getAllRows(SHEET_NAME);
+      const exactRow = freshSheet.rows.find(
+        (r) => r.rowNumber === row.rowNumber,
+      );
+      if (exactRow) workingRow = exactRow;
     } catch {
       /* seguir con la fila del lote */
     }
@@ -408,6 +412,22 @@ export class SheetsReviewedSyncService {
     const protectPublished = isWpSyncProtectPublishedEnabled(
       this.config.get('WP_SYNC_PROTECT_PUBLISHED'),
     );
+
+    const freshCallData = sheetRowToCallData(workingRow, headers);
+    const freshCad = freshCallData.call_analysis.custom_analysis_data;
+    const rowFingerprint = this.computeRowSyncFingerprint(
+      workingRow.rowNumber,
+      existingPostId,
+      freshCad,
+    );
+    if (
+      existingPostId &&
+      !forzarSync &&
+      this.lastSyncedFingerprintByRow.get(workingRow.rowNumber) ===
+        rowFingerprint
+    ) {
+      return { status: 'skipped' };
+    }
 
     let wpStatus: string | null = null;
     if (existingPostId) {
@@ -514,6 +534,11 @@ export class SheetsReviewedSyncService {
       postId,
     );
 
+    this.lastSyncedFingerprintByRow.set(
+      workingRow.rowNumber,
+      this.computeRowSyncFingerprint(workingRow.rowNumber, postId, freshCad),
+    );
+
     this.logger.log(
       `Fila ${workingRow.rowNumber} Reviewed→WP ${created ? 'CREADO' : 'ACTUALIZADO'} post_id=${postId} featured=${media.featuredMediaId || '-'} gallery=${media.galleryMediaIds.length} | Propietario contactado?=SI`,
     );
@@ -522,5 +547,18 @@ export class SheetsReviewedSyncService {
       postId,
     };
     });
+  }
+
+  private computeRowSyncFingerprint(
+    rowNumber: number,
+    postId: number | undefined,
+    cad: Record<string, unknown>,
+  ): string {
+    const keys = Object.keys(cad).sort();
+    const stable: Record<string, unknown> = { rowNumber, postId: postId ?? null };
+    for (const k of keys) {
+      stable[k] = cad[k];
+    }
+    return createHash('sha256').update(JSON.stringify(stable)).digest('hex');
   }
 }

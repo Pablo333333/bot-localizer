@@ -63,6 +63,7 @@ import {
   shouldBlockOnExistingCallId,
 } from './outbound-fase1-guard';
 import { formatE164Spain } from '../nurturing/utils/phone.util';
+import { formatOutboundE164 } from './outbound-phone';
 
 const SHEET_NAME = 'Localizados';
 const COL_LLAMADO = 'Llamado';
@@ -380,7 +381,15 @@ export class OutboundService {
       }
 
       const rawPhone = this.getBestPhone(row)!;
-      const phone = this.formatE164Spain(rawPhone);
+      const parsedPhone = formatOutboundE164(rawPhone);
+      if (!parsedPhone.valid) {
+        discardedCount++;
+        this.logger.warn(
+          `[OutboundService] Fila ${rowNumber} descartada: ${parsedPhone.reason}`,
+        );
+        continue;
+      }
+      const phone = parsedPhone.e164;
 
       if (!isAllowedOutboundSandboxPhone(phone)) {
         discardedCount++;
@@ -453,8 +462,12 @@ export class OutboundService {
         continue;
       }
 
-      const { variables: dynamicVars, missing: missingDynamicVars } =
+      const { variables: baseDynamicVars, missing: missingDynamicVars } =
         buildRetellDynamicVariables(row, { phoneE164: phone, contactIndex });
+      const dynamicVars: Record<string, string> = {
+        ...baseDynamicVars,
+        sheet_row_number: String(rowNumber),
+      };
       for (const varName of missingDynamicVars) {
         this.logger.warn(
           `[WARN] Variable Retell "${varName}" vacía o ausente — fila ${rowNumber}, teléfono ${phone}`,
@@ -536,6 +549,24 @@ export class OutboundService {
         this.logger.error(
           `[OutboundService] Fila ${rowNumber} error Retell: ${message}`,
         );
+        if (/not a valid number|invalid.*number|e\.164/i.test(message)) {
+          this.rememberAttempt(phoneKey);
+          try {
+            await this.sheetsService.updateTrackingCells(
+              sheet,
+              row.rowNumber,
+              {
+                [COL_LLAMADO]: 'ERROR',
+                [COL_FECHA_ACTUALIZACION]: nowLabel,
+                'Estado lead': 'Teléfono inválido',
+                'Notas de Error': message.slice(0, 200),
+              },
+              row,
+            );
+          } catch {
+            // best effort
+          }
+        }
         if (
           isProviderTokenFailure(message) ||
           /superó \d+ ms/.test(message)
@@ -979,10 +1010,7 @@ export class OutboundService {
   }
 
   private formatE164Spain(rawPhone: string): string {
-    let phone = rawPhone.replace(/\s+/g, '');
-    if (phone.startsWith('+34')) return phone;
-    if (phone.startsWith('34')) return '+' + phone;
-    return '+34' + phone;
+    return formatOutboundE164(rawPhone).e164;
   }
 
   /**

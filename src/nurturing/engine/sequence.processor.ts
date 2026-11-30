@@ -53,6 +53,10 @@ import {
   PAUSE_ALL_AUTOMATIONS_LOG,
   isPauseAllAutomations,
 } from '../../outbound/pause-automations';
+import {
+  isLeadCommercialRejection,
+  isLeadDoNotContact,
+} from '../../outbound/outbound-fase1-guard';
 
 @Processor(NURTURING_STEPS_QUEUE, {
   concurrency: 1,
@@ -158,6 +162,26 @@ export class SequenceProcessor extends WorkerHost {
 
     if (this.isTerminal(lead.status)) {
       await this.markSkipped(stepRunId, `lead_status:${lead.status}`);
+      return { status: 'skipped' };
+    }
+
+    const leadMeta = (lead.metadata as Record<string, unknown> | null) || {};
+    if (
+      isLeadDoNotContact(leadMeta) ||
+      isLeadCommercialRejection({ status: lead.status, metadata: leadMeta }) ||
+      String(leadMeta.disponibilidad ?? '').trim().toUpperCase() === 'NO' ||
+      String(leadMeta.disponibilidad ?? '').trim().toUpperCase() === 'SI'
+    ) {
+      const stopReason = isLeadDoNotContact(leadMeta)
+        ? 'do_not_contact'
+        : isLeadCommercialRejection({ status: lead.status, metadata: leadMeta })
+          ? 'commercial_rejection'
+          : `disponibilidad_${String(leadMeta.disponibilidad).toUpperCase()}`;
+      await this.enrollments.stopActiveForLead(lead.id, stopReason);
+      await this.markSkipped(stepRunId, stopReason);
+      this.logger.log(
+        `[FASE3][COLA] stepRun=${stepRunId} cancelado por estado del lead (${stopReason}) lead=${lead.id}`,
+      );
       return { status: 'skipped' };
     }
 

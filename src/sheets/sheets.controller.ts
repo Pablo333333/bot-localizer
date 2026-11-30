@@ -11,6 +11,11 @@ import { PropertyPublishEmailService } from '../notifications/property-publish-e
 import { NoAnswerFollowupService } from '../nurturing/followup/no-answer-followup.service';
 import { resolveRetellLeadPhone } from '../nurturing/followup/retell-call-phone';
 import {
+  classifyRetellCall,
+  extractSafeCallPropertyCad,
+  extractSheetRowHintFromCall,
+} from '../nurturing/followup/call-owner-classification';
+import {
   PHASE3_TONI_PHONE_E164,
   isPhase3AllowedPhone,
 } from '../nurturing/phase3-allowlist';
@@ -130,19 +135,23 @@ export class SheetsController {
       );
     }
 
+    const isInboundCall =
+      Boolean(INBOUND_AGENT_ID) && agentId === INBOUND_AGENT_ID;
     const shouldNurture =
       agentId === TARGET_AGENT_ID ||
       agentId === FOLLOWUP_AGENT_ID ||
+      isInboundCall ||
       phase3Toni;
 
     // Nurturing en call_ended y call_analyzed (idempotente por call_id).
-    // Internamente NoAnswerFollowupService vuelve a filtrar allowlist Toni.
+    // En llamadas inbound solo se aplica clasificación unificada (sin enrollar reintentos outbound).
     if (shouldNurture) {
       try {
         if (!callData.agent_id && agentId) {
           callData.agent_id = agentId;
         }
         if (
+          !isInboundCall &&
           phase3Toni &&
           callData.agent_id !== TARGET_AGENT_ID &&
           callData.agent_id !== FOLLOWUP_AGENT_ID
@@ -154,13 +163,14 @@ export class SheetsController {
         }
 
         this.logger.log(
-          `[WEBHOOK_GATE] nurturing START event=${eventType} call=${callId} ` +
+          `[WEBHOOK_GATE] nurturing START event=${eventType} inbound=${isInboundCall} call=${callId} ` +
             `agent=${callData.agent_id} phone=${leadPhone} reason=${callData.disconnection_reason || callData.call_status || '?'}`,
         );
 
         const followup =
           await this.noAnswerFollowup.handleOutboundCallAnalyzed(callData, {
             eventType: String(eventType),
+            isInboundCall,
           });
         this.logger.log(
           `[WEBHOOK_GATE] nurturing DONE event=${eventType} phase=${followup.phase} outcome=${followup.outcome} ` +
@@ -187,26 +197,21 @@ export class SheetsController {
       return;
     }
 
-    const cad = this.mergeCallCadSources(callData);
+    const callClass = classifyRetellCall(callData);
+    const cad = extractSafeCallPropertyCad(callData, callClass);
+    const hintRowNumber = extractSheetRowHintFromCall(callData);
     const callSummary = callData.call_analysis?.call_summary || '';
 
-    if (cad && Object.keys(cad).length > 0) {
-      this.logger.log(
-        `[IA Data Extraction] Campos detectados para Call ID ${callId}:`,
-      );
-      Object.entries(cad).forEach(([key, value]) => {
-        console.log(`  - ${key}: ${value}`);
-      });
-    } else {
-      this.logger.warn(
-        `[IA Data Extraction] No se detectó CAD (custom_analysis / collected / llm vars) para Call ID ${callId}`,
-      );
-    }
+    this.logger.log(
+      `[IA Data Extraction] call=${callId} clasificacion=${callClass.classification} hadConv=${callClass.hadConversation} rowHint=${hintRowNumber ?? '-'} motive="${callClass.motive}" campos=${Object.keys(cad).join(', ') || '(ninguno)'}`,
+    );
 
-    const conversationComplete = isOwnerConversationComplete(callData);
+    const conversationComplete =
+      isOwnerConversationComplete(callData) &&
+      callClass.classification === 'DISPONIBLE';
     if (!conversationComplete) {
       this.logger.log(
-        `Call ${callId}: conversación con el propietario no completada (call_successful=${String(callData.call_analysis?.call_successful)} reason=${String(callData.disconnection_reason || callData.disconnect_reason || '')}). No se crea el anuncio en WordPress.`,
+        `Call ${callId}: conversación no apta para publicación WP (clasificacion=${callClass.classification} call_successful=${String(callData.call_analysis?.call_successful)} reason=${String(callData.disconnection_reason || callData.disconnect_reason || '')}).`,
       );
     }
 
@@ -214,21 +219,22 @@ export class SheetsController {
       let publicadoWordpress: string | undefined;
       let wpPostId: number | string | undefined;
 
-      const phoneCalled = callData.to_number || '';
+      const phoneCalled = leadPhone || callData.to_number || '';
       if (!phoneCalled) {
         this.logger.warn(
-          `[Webhook] Call ${callId}: to_number vacío; no se puede localizar la fila en Sheets.`,
+          `[Webhook] Call ${callId}: teléfono del contacto vacío; no se puede localizar la fila en Sheets.`,
         );
         return;
       }
 
       this.logger.log(
-        `[Webhook] Escritura Sheets ANTES de WP — buscando fila por to_number: ${phoneCalled}`,
+        `[Webhook] Escritura Sheets ANTES de WP — buscando fila por teléfono=${phoneCalled} rowHint=${hintRowNumber ?? '-'}`,
       );
 
       const sheetWrite = await this.sheetsService.writeCallPropertyUpdates(
         phoneCalled,
         cad,
+        hintRowNumber,
       );
       if (!sheetWrite.found) {
         this.logger.warn(
@@ -242,23 +248,27 @@ export class SheetsController {
         callData.call_analysis.custom_analysis_data = mergedCad;
       }
 
-      const isAvailable = isCadPublishable(mergedCad);
+      const isAvailable =
+        callClass.classification === 'DISPONIBLE' && isCadPublishable(mergedCad);
       this.logger.log(
-        `Procesando webhook para Agent ID: ${agentId}. Conversación completa: ${conversationComplete}, Disponible: ${isAvailable} (Valor: ${mergedCad.disponibilidad || cad?.disponibilidad})`,
+        `Procesando webhook para Agent ID: ${agentId}. Clasificación: ${callClass.classification}, Conversación completa: ${conversationComplete}, Disponible: ${isAvailable} (Valor: ${mergedCad.disponibilidad || cad?.disponibilidad})`,
       );
 
-      const commercialContent = await this.commercialDescription.resolve(
-        mergedCad,
-        callSummary,
-      );
-      mergedCad.descripcion_propietario = commercialContent;
+      let commercialContent: string | undefined;
+      if (conversationComplete && isAvailable) {
+        commercialContent = await this.commercialDescription.resolve(
+          mergedCad,
+          callSummary,
+        );
+        mergedCad.descripcion_propietario = commercialContent;
 
-      if (sheetWrite.sheet && sheetWrite.row) {
-        await this.sheetsService.writePropertyDescription({
-          sourceSheet: sheetWrite.sheet,
-          sourceRow: sheetWrite.row,
-          content: commercialContent,
-        });
+        if (sheetWrite.sheet && sheetWrite.row) {
+          await this.sheetsService.writePropertyDescription({
+            sourceSheet: sheetWrite.sheet,
+            sourceRow: sheetWrite.row,
+            content: commercialContent,
+          });
+        }
       }
 
       const publicacionAutorizadaRaw =
@@ -288,6 +298,7 @@ export class SheetsController {
             // Releer ID_WP bajo lock: el cron Reviewed puede haber creado ya el post.
             const fresh = await this.sheetsService.findLocalizadosRowByPhone(
               phoneCalled,
+              sheetWrite.rowNumber ?? hintRowNumber,
             );
             const existingPostId =
               (fresh ? readWpPostIdFromSheetRow(fresh.row) : undefined) ??
@@ -446,34 +457,15 @@ export class SheetsController {
         callData,
         publicadoWordpress,
         wpPostId,
+        sheetWrite.rowNumber ?? hintRowNumber,
+        cad,
       );
     } catch (error: any) {
-      const destNum = callData.to_number || 'unknown';
+      const destNum = leadPhone || callData.to_number || 'unknown';
       this.logger.error(
         `[Webhook Error] Call ${callId} to ${destNum}: ${error.message}`,
         error.stack,
       );
     }
-  }
-
-  /**
-   * Une todas las fuentes Retell donde Localisto deja correcciones:
-   * custom_analysis_data + collected_dynamic_variables + retell_llm_dynamic_variables.
-   * El análisis custom gana sobre collected; collected gana sobre llm iniciales.
-   */
-  private mergeCallCadSources(callData: Record<string, any>): Record<string, any> {
-    const llm = callData.retell_llm_dynamic_variables || {};
-    const collected = callData.collected_dynamic_variables || {};
-    const analysis = callData.call_analysis?.custom_analysis_data || {};
-    const merged = {
-      ...llm,
-      ...collected,
-      ...analysis,
-    };
-    if (!callData.call_analysis) {
-      callData.call_analysis = {};
-    }
-    callData.call_analysis.custom_analysis_data = merged;
-    return merged;
   }
 }
