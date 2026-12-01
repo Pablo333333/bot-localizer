@@ -13,6 +13,7 @@ import {
   MAX_CALL_DURATION_MS,
   promptWithCallDirectives,
 } from '../src/retell/agent-call-directives';
+import { retellRequest } from '../src/retell/inbound-summary-language';
 
 const AGENTS = [
   {
@@ -40,7 +41,8 @@ function toolUrl(): string {
 }
 
 async function main(): Promise<void> {
-  const client = new Retell({ apiKey: process.env.RETELL_API_KEY || '' });
+  const apiKey = (process.env.RETELL_API_KEY || '').trim();
+  const client = new Retell({ apiKey });
   const url = toolUrl();
   const secret =
     process.env.RETELL_WEBHOOK_SECRET?.trim() ||
@@ -95,11 +97,24 @@ async function main(): Promise<void> {
       draftVersion = created.version;
     }
 
-    await client.agent.update(agent.id, {
-      version: draftVersion,
-      max_call_duration_ms: MAX_CALL_DURATION_MS,
+    await retellRequest({
+      fetchImpl: fetch,
+      apiKey,
+      method: 'PATCH',
+      path: `/update-agent/${encodeURIComponent(agent.id)}?version=${encodeURIComponent(String(draftVersion))}`,
+      jsonBody: {
+        max_call_duration_ms: MAX_CALL_DURATION_MS,
+      },
+      requireJsonBody: false,
     });
-    await client.agent.publish(agent.id, { version: draftVersion });
+    await retellRequest({
+      fetchImpl: fetch,
+      apiKey,
+      method: 'POST',
+      path: `/publish-agent-version/${encodeURIComponent(agent.id)}`,
+      jsonBody: { version: draftVersion },
+      requireJsonBody: false,
+    });
 
     console.log(
       `${agent.label} publicado v${draftVersion}. llm=${engine.llm_id} tools=${tools.map((item) => item.name).join(',')} prompt_chars=${prompt.length} max_ms=${MAX_CALL_DURATION_MS}`,

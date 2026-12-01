@@ -44,11 +44,25 @@ export class InboundSummaryLanguageService implements OnModuleInit {
   ): Promise<void> {
     const current = await this.readAgent(apiKey, agentId, fetchImpl);
     const prompt = String(current?.analysis_summary_prompt ?? '');
+    const existingData = Array.isArray(current?.post_call_analysis_data)
+      ? (current.post_call_analysis_data as Array<Record<string, unknown>>)
+      : [];
+    const presetEntry = existingData.find(
+      (item) =>
+        item &&
+        item.type === 'system-presets' &&
+        item.name === 'call_summary',
+    );
+    const hasSpanishPreset =
+      String(presetEntry?.description ?? '') === INBOUND_SPANISH_SUMMARY_PROMPT;
     const published = current?.is_published === true;
     const currentVersion =
       typeof current?.version === 'number' ? current.version : undefined;
 
-    if (prompt === INBOUND_SPANISH_SUMMARY_PROMPT && published) {
+    if (
+      (hasSpanishPreset || prompt === INBOUND_SPANISH_SUMMARY_PROMPT) &&
+      published
+    ) {
       this.logger.log(
         `[Retell inbound] agent=${agentId} ya tiene call_summary en español en la versión publicada.`,
       );
@@ -86,6 +100,22 @@ export class InboundSummaryLanguageService implements OnModuleInit {
       );
     }
 
+    const nextAnalysisData = [
+      ...existingData.filter(
+        (item) =>
+          !(
+            item &&
+            item.type === 'system-presets' &&
+            item.name === 'call_summary'
+          ),
+      ),
+      {
+        type: 'system-presets',
+        name: 'call_summary',
+        description: INBOUND_SPANISH_SUMMARY_PROMPT,
+      },
+    ];
+
     await retellRequest({
       fetchImpl,
       apiKey,
@@ -93,7 +123,7 @@ export class InboundSummaryLanguageService implements OnModuleInit {
       path: `/update-agent/${encodeURIComponent(agentId)}?version=${encodeURIComponent(String(draftVersion))}`,
       jsonBody: {
         language: 'es-ES',
-        analysis_summary_prompt: INBOUND_SPANISH_SUMMARY_PROMPT,
+        post_call_analysis_data: nextAnalysisData,
       },
       requireJsonBody: false,
     });

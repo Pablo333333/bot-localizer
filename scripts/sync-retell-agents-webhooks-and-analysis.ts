@@ -12,12 +12,15 @@
  */
 import 'dotenv/config';
 import Retell from 'retell-sdk';
-import { INBOUND_SPANISH_SUMMARY_PROMPT } from '../src/retell/inbound-summary-language';
+import {
+  INBOUND_SPANISH_SUMMARY_PROMPT,
+  retellRequest,
+} from '../src/retell/inbound-summary-language';
 
 type AnalysisField = {
-  type: 'string' | 'enum' | 'boolean' | 'number';
+  type: 'string' | 'enum' | 'boolean' | 'number' | 'system-presets';
   name: string;
-  description: string;
+  description?: string;
   choices?: string[];
   examples?: string[];
 };
@@ -140,6 +143,22 @@ function mergeAnalysisSchema(
         return patch ? { ...f, ...patch } : { ...f };
       });
 
+  if (isInbound) {
+    const presetIdx = list.findIndex(
+      (f) => f.type === 'system-presets' && f.name === 'call_summary',
+    );
+    const preset: AnalysisField = {
+      type: 'system-presets',
+      name: 'call_summary',
+      description: INBOUND_SPANISH_SUMMARY_PROMPT,
+    };
+    if (presetIdx >= 0) {
+      list[presetIdx] = preset;
+    } else {
+      list.unshift(preset);
+    }
+  }
+
   const byName = new Set(list.map((f) => f.name));
   for (const extra of EXTRA_FIELDS) {
     if (!byName.has(extra.name)) {
@@ -196,21 +215,33 @@ async function main(): Promise<void> {
       console.log(`     Creado borrador version=${draftVersion}`);
     }
 
-    await client.agent.update(agent.id, {
-      version: draftVersion,
-      webhook_url: webhookUrl,
-      post_call_analysis_data: nextSchema as any,
-      ...(agent.isInbound
-        ? {
-            language: 'es-ES',
-            analysis_summary_prompt: INBOUND_SPANISH_SUMMARY_PROMPT,
-          }
-        : {}),
+    await retellRequest({
+      fetchImpl: fetch,
+      apiKey,
+      method: 'PATCH',
+      path: `/update-agent/${encodeURIComponent(agent.id)}?version=${encodeURIComponent(String(draftVersion))}`,
+      jsonBody: {
+        webhook_url: webhookUrl,
+        post_call_analysis_data: nextSchema,
+        ...(agent.isInbound
+          ? {
+              language: 'es-ES',
+            }
+          : {}),
+      },
+      requireJsonBody: false,
     });
-    await client.agent.publish(agent.id, {
-      version: draftVersion,
-      version_description:
-        'Webhook auth (?secret) + post-call analysis schema saneado',
+    await retellRequest({
+      fetchImpl: fetch,
+      apiKey,
+      method: 'POST',
+      path: `/publish-agent-version/${encodeURIComponent(agent.id)}`,
+      jsonBody: {
+        version: draftVersion,
+        version_description:
+          'Webhook auth (?secret) + post-call analysis schema saneado',
+      },
+      requireJsonBody: false,
     });
     console.log(
       `     OK actualizado y publicado version=${draftVersion} webhook=${maskedUrl}`,
