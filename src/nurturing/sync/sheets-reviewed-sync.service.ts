@@ -1,7 +1,10 @@
-import { Injectable, Logger } from '@nestjs/common';
+import { InjectQueue } from '@nestjs/bullmq';
+import { Injectable, Logger, Optional } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { Cron, CronExpression } from '@nestjs/schedule';
+import { Queue } from 'bullmq';
 import { createHash } from 'crypto';
+import { NURTURING_STEPS_QUEUE } from '../../queue/queue.constants';
 import { SheetsService } from '../../sheets/sheets.service';
 import type { IsolatedSheetRow } from '../../sheets/sheet-row-isolation';
 import {
@@ -80,6 +83,9 @@ export class SheetsReviewedSyncService {
     private readonly propertyMedia: PropertyMediaService,
     private readonly config: ConfigService,
     private readonly commercialDescription: CommercialDescriptionService,
+    @Optional()
+    @InjectQueue(NURTURING_STEPS_QUEUE)
+    private readonly queue?: Queue,
   ) {}
 
   isEnabled(): boolean {
@@ -413,22 +419,6 @@ export class SheetsReviewedSyncService {
       this.config.get('WP_SYNC_PROTECT_PUBLISHED'),
     );
 
-    const freshCallData = sheetRowToCallData(workingRow, headers);
-    const freshCad = freshCallData.call_analysis.custom_analysis_data;
-    const rowFingerprint = this.computeRowSyncFingerprint(
-      workingRow.rowNumber,
-      existingPostId,
-      freshCad,
-    );
-    if (
-      existingPostId &&
-      !forzarSync &&
-      this.lastSyncedFingerprintByRow.get(workingRow.rowNumber) ===
-        rowFingerprint
-    ) {
-      return { status: 'skipped' };
-    }
-
     let wpStatus: string | null = null;
     if (existingPostId) {
       const brief = await this.wordpress.getEstatePropertyBrief(existingPostId);
@@ -449,13 +439,40 @@ export class SheetsReviewedSyncService {
       }
     }
 
-    const commercialContent = await this.commercialDescription.resolve(
-      cad,
-      callData.call_analysis.call_summary,
+    const status =
+      this.config.get<string>('WP_REVIEWED_POST_STATUS') ||
+      this.config.get<string>('WP_POST_STATUS') ||
+      'pending';
+
+    const freshCallData = sheetRowToCallData(workingRow, headers);
+    const freshCad = freshCallData.call_analysis.custom_analysis_data;
+    const preSyncCadSnapshot = { ...freshCad };
+    const rowFingerprint = this.computeRowSyncFingerprint(
+      workingRow.rowNumber,
+      existingPostId,
+      wpStatus,
+      status,
+      preSyncCadSnapshot,
     );
-    cad.descripcion_propietario = commercialContent;
+    if (existingPostId && !forzarSync) {
+      const persistedFp = await this.getPersistedFingerprint(
+        workingRow.rowNumber,
+      );
+      if (persistedFp === rowFingerprint) {
+        this.logger.log(
+          `Fila ${workingRow.rowNumber} sin cambios respecto a último sync WP (post_id=${existingPostId} status=${wpStatus ?? '?'}) — skip`,
+        );
+        return { status: 'skipped' };
+      }
+    }
+
+    const commercialContent = await this.commercialDescription.resolve(
+      freshCad,
+      freshCallData.call_analysis.call_summary,
+    );
+    freshCad.descripcion_propietario = commercialContent;
     this.logger.log(
-      `Fila ${workingRow.rowNumber} media Sheet URL Imagen (col Q)=${String(cad.url_imagen || '').slice(0, 120) || '(vacío)'} carpeta_drive=${String(cad.carpeta_drive || '').slice(0, 120) || '(vacío)'}`,
+      `Fila ${workingRow.rowNumber} media Sheet URL Imagen (col Q)=${String(freshCad.url_imagen || '').slice(0, 120) || '(vacío)'} carpeta_drive=${String(freshCad.carpeta_drive || '').slice(0, 120) || '(vacío)'}`,
     );
     await this.sheetsService.writePropertyDescription({
       sourceSheet: sheet,
@@ -470,8 +487,8 @@ export class SheetsReviewedSyncService {
     };
     try {
       media = await this.propertyMedia.resolveAndUploadPropertyMedia(
-        cad,
-        callData.call_id,
+        freshCad,
+        freshCallData.call_id,
         { postId: existingPostId },
       );
     } catch (err: unknown) {
@@ -487,16 +504,11 @@ export class SheetsReviewedSyncService {
       );
     }
 
-    const status =
-      this.config.get<string>('WP_REVIEWED_POST_STATUS') ||
-      this.config.get<string>('WP_POST_STATUS') ||
-      'pending';
-
     const preserveStatus =
       !!existingPostId &&
       (wpStatus === 'publish' || forzarSync);
 
-    const upserted = await this.wordpress.upsertPropertyFromCallData(callData, {
+    const upserted = await this.wordpress.upsertPropertyFromCallData(freshCallData, {
       postId: existingPostId,
       featuredMediaId: media.featuredMediaId,
       galleryMediaIds: media.galleryMediaIds,
@@ -532,12 +544,17 @@ export class SheetsReviewedSyncService {
       sheet,
       workingRow.rowNumber,
       postId,
+      workingRow,
     );
 
-    this.lastSyncedFingerprintByRow.set(
+    const postSyncFp = this.computeRowSyncFingerprint(
       workingRow.rowNumber,
-      this.computeRowSyncFingerprint(workingRow.rowNumber, postId, freshCad),
+      postId,
+      preserveStatus && wpStatus ? wpStatus : status,
+      status,
+      preSyncCadSnapshot,
     );
+    await this.setPersistedFingerprint(workingRow.rowNumber, postSyncFp);
 
     this.logger.log(
       `Fila ${workingRow.rowNumber} Reviewed→WP ${created ? 'CREADO' : 'ACTUALIZADO'} post_id=${postId} featured=${media.featuredMediaId || '-'} gallery=${media.galleryMediaIds.length} | Propietario contactado?=SI`,
@@ -549,13 +566,61 @@ export class SheetsReviewedSyncService {
     });
   }
 
+  private fingerprintRedisKey(rowNumber: number): string {
+    return `wp:reviewed:fp:${rowNumber}`;
+  }
+
+  private async getPersistedFingerprint(
+    rowNumber: number,
+  ): Promise<string | null> {
+    const inMem = this.lastSyncedFingerprintByRow.get(rowNumber);
+    if (inMem) return inMem;
+    if (!this.queue) return null;
+    try {
+      const client = await this.queue.client;
+      const val = await client.get(this.fingerprintRedisKey(rowNumber));
+      if (val) {
+        this.lastSyncedFingerprintByRow.set(rowNumber, val);
+        return val;
+      }
+    } catch {
+      /* fallback silencioso a memoria */
+    }
+    return null;
+  }
+
+  private async setPersistedFingerprint(
+    rowNumber: number,
+    fp: string,
+  ): Promise<void> {
+    this.lastSyncedFingerprintByRow.set(rowNumber, fp);
+    if (!this.queue) return;
+    try {
+      const client = await this.queue.client;
+      await client.set(
+        this.fingerprintRedisKey(rowNumber),
+        fp,
+        { EX: 60 * 24 * 3600 },
+      );
+    } catch {
+      /* fallback silencioso a memoria */
+    }
+  }
+
   private computeRowSyncFingerprint(
     rowNumber: number,
     postId: number | undefined,
+    wpStatus: string | null,
+    targetStatus: string,
     cad: Record<string, unknown>,
   ): string {
     const keys = Object.keys(cad).sort();
-    const stable: Record<string, unknown> = { rowNumber, postId: postId ?? null };
+    const stable: Record<string, unknown> = {
+      rowNumber,
+      postId: postId ?? null,
+      wpStatus: wpStatus ?? null,
+      targetStatus,
+    };
     for (const k of keys) {
       stable[k] = cad[k];
     }

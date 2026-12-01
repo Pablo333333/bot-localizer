@@ -75,6 +75,36 @@ describe('backfill-unreached', () => {
         }),
       ),
     ).toBe(false);
+
+    expect(
+      isBackfillUnreachedCandidate(
+        row({
+          Llamado: 'SI',
+          'Call ID': 'call_124',
+          Disponibilidad: 'NO',
+        }),
+      ),
+    ).toBe(false);
+
+    expect(
+      isBackfillUnreachedCandidate(
+        row({
+          Llamado: 'SI',
+          'Call ID': 'call_139',
+          Ilocalizable: 'SI',
+        }),
+      ),
+    ).toBe(false);
+
+    expect(
+      isBackfillUnreachedCandidate(
+        row({
+          Llamado: 'SI',
+          'Call ID': 'call_165',
+          'Estado lead': 'Ilocalizable',
+        }),
+      ),
+    ).toBe(false);
   });
 
   it('detecta marca durable T+0 backfill en metadata', () => {

@@ -1,4 +1,5 @@
 import {
+  DISPONIBILIDAD_HEADER_ALIASES,
   findDisponibilidadHeader,
   parseDisponibilidadConfirmada,
 } from '../../sheets/sheet-operation-headers';
@@ -55,14 +56,24 @@ export function shouldSendFase3FollowupMessage(input: {
   return true;
 }
 
-/** Columna H de la fila, por cabecera o por letra. */
+/** Columna H de la fila, por cabecera, alias conocidos o letra H. */
 export function sheetRowSaysPropertyUnavailable(
   row: SheetRowLike,
   headers?: readonly string[],
 ): boolean {
   const header = findDisponibilidadHeader(headers);
-  const raw = header
-    ? row.get(header)
-    : row.getByColumnLetter?.(SHEET_COL_DISPONIBILIDAD);
+  let raw = header ? row.get(header) : undefined;
+  if (raw == null || String(raw).trim() === '') {
+    for (const alias of DISPONIBILIDAD_HEADER_ALIASES) {
+      const candidate = row.get(alias);
+      if (candidate != null && String(candidate).trim() !== '') {
+        raw = candidate;
+        break;
+      }
+    }
+  }
+  if (raw == null || String(raw).trim() === '') {
+    raw = row.getByColumnLetter?.(SHEET_COL_DISPONIBILIDAD);
+  }
   return parseDisponibilidadConfirmada(raw) === 'NO';
 }

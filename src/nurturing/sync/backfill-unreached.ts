@@ -3,6 +3,7 @@ import {
   isPublicacionAutorizadaSi,
   normalizeSiToken,
 } from '../../outbound/publicacion-autorizada';
+import { sheetRowSaysPropertyUnavailable } from '../followup/property-unavailable';
 import { alreadyHandledAdReason } from '../engine/already-handled-ad';
 
 export const BACKFILL_SHEET_NAME = 'Localizados';
@@ -49,13 +50,31 @@ export function sheetRowHasSuccessfulConversion(
   return alreadyHandledAdReason(row, headerValues) != null;
 }
 
-/** Candidato a backfill Fase 3: llamado sin cierre de conversión. */
+/** Candidato a backfill Fase 3: llamado sin cierre de conversión ni estado terminal. */
 export function isBackfillUnreachedCandidate(
   row: SheetRowLike,
   headerValues?: string[],
 ): boolean {
   if (!sheetRowWasCalled(row)) return false;
   if (sheetRowHasSuccessfulConversion(row, headerValues)) return false;
+  if (sheetRowSaysPropertyUnavailable(row, headerValues)) return false;
+  const ilocalizable = String(row.get('Ilocalizable') ?? '')
+    .trim()
+    .toUpperCase();
+  if (ilocalizable === 'SI' || ilocalizable === 'SÍ' || ilocalizable === 'TRUE') {
+    return false;
+  }
+  const estadoLead = String(row.get('Estado lead') ?? '')
+    .trim()
+    .toLowerCase();
+  if (
+    estadoLead === 'ilocalizable' ||
+    estadoLead === 'no disponible' ||
+    estadoLead === 'no interesado' ||
+    estadoLead === 'no contactar'
+  ) {
+    return false;
+  }
   return true;
 }
 

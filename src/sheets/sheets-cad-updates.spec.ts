@@ -143,13 +143,20 @@ describe('buildCadPropertyUpdates', () => {
     });
   });
 
-  it('no escribe pipeline de lead (pendiente/ilocalizable) en columna Estado del inmueble', () => {
+  it('no escribe pipeline de lead ni "En tramite" en columna Estado del inmueble', () => {
     const updates = buildCadPropertyUpdates(
       { estado: 'pendiente', precio_alquiler: '2000' },
       getExisting,
     );
     expect(updates).not.toHaveProperty('Estado');
     expect(updates['Precio ALQUILER/mes']).toBe('2000');
+
+    const tramiteUpdates = buildCadPropertyUpdates(
+      { estado: 'En tramite', precio_alquiler: '2100' },
+      () => '',
+    );
+    expect(tramiteUpdates).not.toHaveProperty('Estado');
+    expect(tramiteUpdates['Precio ALQUILER/mes']).toBe('2100');
   });
 
   it('actualiza Estado a Nuevo y guarda plantas y entradas dichas en la llamada', () => {

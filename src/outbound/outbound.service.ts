@@ -659,10 +659,15 @@ export class OutboundService {
     }
 
     let phone: string;
-    try {
-      phone = formatE164Spain(phoneResult.phone);
-    } catch {
-      phone = this.formatE164Spain(phoneResult.phone);
+    const formatted = formatOutboundE164(phoneResult.phone);
+    if (formatted.valid) {
+      phone = formatted.e164;
+    } else {
+      try {
+        phone = formatE164Spain(phoneResult.phone);
+      } catch {
+        phone = this.formatE164Spain(phoneResult.phone);
+      }
     }
     const phoneKey = this.normalizePhoneKey(phone);
 

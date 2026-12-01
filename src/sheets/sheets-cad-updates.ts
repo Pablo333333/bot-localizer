@@ -504,16 +504,18 @@ export function buildCadPropertyUpdates(
   }
 
   // Estado del inmueble (Buen estado, Nuevo, Reformado…).
-  // "Nuevo" es una opción de ficha. Pendiente, ilocalizable o interesado no lo son.
+  // "Nuevo" es una opción de ficha. Pendiente, ilocalizable, interesado o "En tramite" no lo son.
   const rawEstado = sanitizeCadValue(cad.estado);
   const catalogEstado = ESTADO_OPTIONS.find(
     (opt) => opt.toLowerCase() === rawEstado.toLowerCase(),
   );
-  const estadoLooksLikeLead =
-    /^(pendiente|ilocalizable|cerrado|interesado|cita)/i.test(rawEstado);
+  const estadoLooksInvalid =
+    /^(pendiente|ilocalizable|cerrado|interesado|cita|en\s+tr[aá]mite)/i.test(
+      rawEstado,
+    );
   if (catalogEstado) {
     pickIfChanged(out, 'Estado', catalogEstado, getExisting);
-  } else if (rawEstado && !estadoLooksLikeLead) {
+  } else if (rawEstado && !estadoLooksInvalid) {
     pickIfChanged(out, 'Estado', rawEstado, getExisting);
   }
 

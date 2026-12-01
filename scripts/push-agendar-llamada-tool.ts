@@ -78,14 +78,31 @@ async function main(): Promise<void> {
       general_prompt: prompt,
       general_tools: tools,
     });
+
+    const versionsPage = await client.agent.listVersions(agent.id);
+    const existingDraft = (versionsPage.items || []).find(
+      (v) => v.is_published === false,
+    );
+    let draftVersion: number;
+    if (existingDraft) {
+      draftVersion = existingDraft.version;
+    } else if (current.is_published === false) {
+      draftVersion = current.version;
+    } else {
+      const created = await client.agent.createVersion(agent.id, {
+        base_version: current.version,
+      });
+      draftVersion = created.version;
+    }
+
     await client.agent.update(agent.id, {
+      version: draftVersion,
       max_call_duration_ms: MAX_CALL_DURATION_MS,
     });
-    const updated = await client.agent.retrieve(agent.id);
-    await client.agent.publish(agent.id, { version: updated.version });
+    await client.agent.publish(agent.id, { version: draftVersion });
 
     console.log(
-      `${agent.label} publicado. llm=${engine.llm_id} tools=${tools.map((item) => item.name).join(',')} prompt_chars=${prompt.length} max_ms=${MAX_CALL_DURATION_MS}`,
+      `${agent.label} publicado v${draftVersion}. llm=${engine.llm_id} tools=${tools.map((item) => item.name).join(',')} prompt_chars=${prompt.length} max_ms=${MAX_CALL_DURATION_MS}`,
     );
   }
 }

@@ -5,6 +5,7 @@
 export function resolveRetellLeadPhone(
   callData: Record<string, any>,
   body?: Record<string, any>,
+  options?: { isInboundCall?: boolean; inboundAgentId?: string },
 ): string {
   const direction = String(
     callData.direction ||
@@ -14,6 +15,19 @@ export function resolveRetellLeadPhone(
   )
     .toLowerCase()
     .trim();
+
+  const agentId = String(
+    callData.agent_id ||
+      callData.agentId ||
+      body?.agent_id ||
+      body?.call?.agent_id ||
+      '',
+  ).trim();
+
+  const isInbound =
+    options?.isInboundCall === true ||
+    direction.includes('inbound') ||
+    (Boolean(options?.inboundAgentId) && agentId === options?.inboundAgentId);
 
   const to =
     callData.to_number ||
@@ -30,7 +44,7 @@ export function resolveRetellLeadPhone(
     '';
 
   // Inbound: el lead es quien llama
-  if (direction.includes('inbound')) {
+  if (isInbound) {
     return String(from || to || '').trim();
   }
 

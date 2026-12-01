@@ -19,9 +19,12 @@ describe('phone.util', () => {
       expect(formatE164Spain('3434644408099')).toBe('+34644408099');
     });
 
-    it('elimina prefijos encadenados +34+31…', () => {
-      expect(formatE164Spain('+34+31644408099')).toBe('+34644408099');
-      expect(formatE164Spain('+34+31 644 408 099')).toBe('+34644408099');
+    it('preserva prefijos internacionales (+31, +33) y limpia +34 antepuesto', () => {
+      expect(formatE164Spain('+31625447341')).toBe('+31625447341');
+      expect(formatE164Spain('+33 6 62 38 75 49')).toBe('+33662387549');
+      expect(formatE164Spain('0031625447341')).toBe('+31625447341');
+      expect(formatE164Spain('+34+31625447341')).toBe('+31625447341');
+      expect(formatE164Spain('31625447341')).toBe('+31625447341');
     });
 
     it('acepta whatsapp:', () => {

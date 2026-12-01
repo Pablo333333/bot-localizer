@@ -226,6 +226,7 @@ export class SequenceProcessor extends WorkerHost {
         phone: lead.phone,
         email: lead.email,
         name: lead.name,
+        sheetsRowNumber: lead.sheetsRowNumber,
         templateKey: stepRun.step.templateKey,
         templatePayload,
         stepRunId,
@@ -565,10 +566,22 @@ export class SequenceProcessor extends WorkerHost {
   private async stopIfAdAlreadyHandled(lead: {
     id: string;
     phone: string;
+    sheetsRowNumber?: number | null;
   }): Promise<string | null> {
     try {
-      const located = await this.sheets.findLocalizadosRowByPhone(lead.phone);
+      const located = await this.sheets.findLocalizadosRowByPhone(
+        lead.phone,
+        lead.sheetsRowNumber,
+      );
       if (!located) return null;
+      if (lead.sheetsRowNumber == null) {
+        await this.prisma.lead
+          .update({
+            where: { id: lead.id },
+            data: { sheetsRowNumber: located.row.rowNumber },
+          })
+          .catch(() => undefined);
+      }
       if (
         sheetRowSaysPropertyUnavailable(
           located.row,

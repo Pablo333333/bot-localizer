@@ -5,6 +5,7 @@ export interface ChannelSendPayload {
   phone: string;
   email?: string | null;
   name?: string | null;
+  sheetsRowNumber?: number | null;
   templateKey: string;
   templatePayload?: Record<string, unknown> | null;
   stepRunId: string;

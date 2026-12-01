@@ -32,9 +32,9 @@ export class RetellWebhookGuard implements CanActivate {
 
   async canActivate(context: ExecutionContext): Promise<boolean> {
     const signingKeys = this.resolveRetellSigningKeys();
-    const expectedSecret = this.resolveExpectedSecret();
+    const expectedSecrets = this.resolveExpectedSecrets();
 
-    if (signingKeys.length === 0 && !expectedSecret) {
+    if (signingKeys.length === 0 && expectedSecrets.length === 0) {
       this.logger.error(
         'RETELL_API_KEY, RETELL_WEBHOOK_SIGNING_KEY y RETELL_WEBHOOK_SECRET no configurados — se rechazan webhooks Retell',
       );
@@ -45,13 +45,19 @@ export class RetellWebhookGuard implements CanActivate {
 
     const request = context.switchToHttp().getRequest<RawBodyRequest>();
 
-    if (expectedSecret) {
+    if (expectedSecrets.length > 0) {
       const provided = this.extractProvidedSecret(request);
-      if (provided && this.safeEquals(provided, expectedSecret)) {
+      if (
+        provided &&
+        expectedSecrets.some((expected) => this.safeEquals(provided, expected))
+      ) {
         return true;
       }
       const querySecret = this.extractQuerySecret(request);
-      if (querySecret && this.safeEquals(querySecret, expectedSecret)) {
+      if (
+        querySecret &&
+        expectedSecrets.some((expected) => this.safeEquals(querySecret, expected))
+      ) {
         return true;
       }
     }
@@ -91,12 +97,16 @@ export class RetellWebhookGuard implements CanActivate {
     return keys;
   }
 
-  private resolveExpectedSecret(): string {
-    const primary = String(
-      this.config.get('RETELL_WEBHOOK_SECRET') ?? '',
-    ).trim();
-    if (primary) return primary;
-    return String(this.config.get('RETELL_TOOL_SECRET') ?? '').trim();
+  private resolveExpectedSecrets(): string[] {
+    const secrets: string[] = [];
+    for (const raw of [
+      this.config.get('RETELL_WEBHOOK_SECRET'),
+      this.config.get('RETELL_TOOL_SECRET'),
+    ]) {
+      const s = String(raw ?? '').trim();
+      if (s && !secrets.includes(s)) secrets.push(s);
+    }
+    return secrets;
   }
 
   private extractRetellSignature(request: RawBodyRequest): string | undefined {

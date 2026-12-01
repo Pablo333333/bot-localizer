@@ -149,7 +149,7 @@ export const RETELL_VARIABLE_SHEET_COLUMNS: Record<
   ilocalizable: ['Ilocalizable'],
   contrato: OPERACION_HEADER_ALIASES,
   target_contact: [],
-  telefono_contacto_1: ['Telefono1'],
+  telefono_contacto_1: ['Telefono1', 'Teléfono contacto1', 'Teléfono contacto 1'],
   nombre_contacto_1: ['Nombre contacto1'],
   nombre_contacto_2: ['Nombre contacto2'],
   nombre_contacto_3: ['Nombre contacto3'],
@@ -208,15 +208,17 @@ export function resolveOutboundContactIndex(
 ): 1 | 2 | 3 | undefined {
   if (!phoneE164) return undefined;
   const target = normalizePhoneKey(phoneE164);
-  const slots: Array<{ index: 1 | 2 | 3; column: string }> = [
-    { index: 1, column: 'Telefono1' },
-    { index: 2, column: 'Telefono2' },
-    { index: 3, column: 'Telefono3' },
+  const slots: Array<{ index: 1 | 2 | 3; columns: readonly string[] }> = [
+    { index: 1, columns: ['Telefono1', 'Teléfono contacto1', 'Teléfono contacto 1'] },
+    { index: 2, columns: ['Telefono2'] },
+    { index: 3, columns: ['Telefono3'] },
   ];
-  for (const { index, column } of slots) {
-    const raw = row.get(column);
-    if (raw == null) continue;
-    if (normalizePhoneKey(String(raw)) === target) return index;
+  for (const { index, columns } of slots) {
+    for (const column of columns) {
+      const raw = row.get(column);
+      if (raw == null) continue;
+      if (normalizePhoneKey(String(raw)) === target) return index;
+    }
   }
   return undefined;
 }

@@ -22,7 +22,7 @@ export function formatOutboundE164(rawPhone: string): OutboundPhoneResult {
   // Quitar espacios, guiones, paréntesis, puntos y barras
   let cleaned = original.replace(/[\s\-().\/]/g, '');
 
-  // Corregir prefijo duplicado "+34+31..." o "34+31..."
+  // Corregir prefijo duplicado "+34+31..." / "+34+34..." o "34+31..."
   cleaned = cleaned.replace(/^\+?34(?=\+\d)/, '');
 
   // Convertir prefijo internacional europeo 00XX -> +XX
@@ -32,10 +32,16 @@ export function formatOutboundE164(rawPhone: string): OutboundPhoneResult {
 
   let candidate: string;
   if (cleaned.startsWith('+')) {
-    const digits = cleaned.slice(1).replace(/\D/g, '');
+    let digits = cleaned.slice(1).replace(/\D/g, '');
+    if (digits.startsWith('3434') && digits.length >= 13) {
+      digits = digits.slice(2);
+    }
     candidate = `+${digits}`;
   } else {
-    const digits = cleaned.replace(/\D/g, '');
+    let digits = cleaned.replace(/\D/g, '');
+    if (digits.startsWith('3434') && digits.length >= 13) {
+      digits = digits.slice(2);
+    }
     if (digits.length === 9 && /^[6789]\d{8}$/.test(digits)) {
       candidate = `+34${digits}`;
     } else if (digits.startsWith('34') && digits.length === 11) {

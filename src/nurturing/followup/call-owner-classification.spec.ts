@@ -185,4 +185,73 @@ describe('call-owner-classification', () => {
     expect(res.classification).toBe('AMBIGUO');
     expect(extractSafeCallPropertyCad(ambiguous, res)).toEqual({});
   });
+
+  it('clasifica posponer ("ahora mismo no puedo atenderte") como SIN_CONTACTO aunque Retell alucine disponibilidad=SI', () => {
+    const postponeCall = {
+      call_id: 'call_78cb06f41dda8f1492b89f7a492',
+      duration_ms: 21000,
+      call_status: 'ended',
+      disconnection_reason: 'user_hangup',
+      transcript:
+        'Agent: ¿Le pillo en un momento?\nUser: Ahora mismo no puedo atenderte, llámame luego por favor.',
+      call_analysis: {
+        call_successful: true,
+        call_summary: 'El propietario indicó que ahora mismo no puede atender la llamada.',
+        custom_analysis_data: {
+          disponibilidad: 'SI',
+          'publicacion_autorizada?': 'SI',
+        },
+      },
+    };
+    const res = classifyRetellCall(postponeCall);
+    expect(res.classification).toBe('SIN_CONTACTO');
+    expect(res.isPostpone).toBe(true);
+    expect(extractSafeCallPropertyCad(postponeCall, res)).toEqual({});
+  });
+
+  it('cuelgue temprano <20s diciendo solo "Sí." no se clasifica como DISPONIBLE', () => {
+    const quickHangup = {
+      call_id: 'call_ef3b12b40204d36e8fd1baf28ec',
+      duration_ms: 14500,
+      call_status: 'ended',
+      disconnection_reason: 'user_hangup',
+      transcript:
+        'Agent: ¿Hablo con el propietario del local en Calle Nueva?\nUser: Sí.\nAgent: ¿Sigue disponible?',
+      call_analysis: {
+        call_successful: true,
+        call_summary: 'Llamada cortada tras confirmación inicial.',
+        custom_analysis_data: {
+          disponibilidad: 'SI',
+          'publicacion_autorizada?': 'SI',
+        },
+      },
+    };
+    const res = classifyRetellCall(quickHangup);
+    expect(res.classification).toBe('SIN_CONTACTO');
+    expect(extractSafeCallPropertyCad(quickHangup, res)).toEqual({});
+  });
+
+  it('fila 414 ("alquilado pero lo estoy vendiendo") NO se clasifica como NO_DISPONIBLE', () => {
+    const row414 = {
+      call_id: 'call_3b8a83c2ea62a74a4520cee349e',
+      duration_ms: 48000,
+      call_status: 'ended',
+      disconnection_reason: 'agent_hangup',
+      transcript:
+        'Agent: ¿El inmueble sigue disponible?\nUser: El local está alquilado ahora mismo, pero lo estoy vendiendo, sigue en venta.',
+      call_analysis: {
+        call_successful: true,
+        call_summary:
+          'El local está alquilado pero el propietario confirma que sigue en venta.',
+        custom_analysis_data: {
+          disponibilidad: 'NO',
+          contrato: 'Venta',
+        },
+      },
+    };
+    const res = classifyRetellCall(row414);
+    expect(res.classification).toBe('DISPONIBLE');
+    const safeCad = extractSafeCallPropertyCad(row414, res);
+    expect(safeCad.disponibilidad).toBe('SI');
+  });
 });

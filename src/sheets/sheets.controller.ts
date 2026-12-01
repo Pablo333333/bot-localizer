@@ -59,9 +59,14 @@ export class SheetsController {
     this.logger.log('Cuerpo del webhook recibido:');
     console.log(JSON.stringify(body, null, 2));
 
+    const INBOUND_AGENT_ID = this.configService.get<string>(
+      'RETELL_INBOUND_AGENT_ID',
+    );
     const eventType = body.event_type || body.event;
     const previewCall = (body.call || body) as Record<string, any>;
-    const previewPhone = resolveRetellLeadPhone(previewCall, body);
+    const previewPhone = resolveRetellLeadPhone(previewCall, body, {
+      inboundAgentId: INBOUND_AGENT_ID,
+    });
     this.logger.log(
       `[FASE3][WEBHOOK] recibido event=${eventType || '?'} ` +
         `call=${previewCall.call_id || body.call_id || '?'} ` +
@@ -95,13 +100,16 @@ export class SheetsController {
       body.agent_id ||
       body.call?.agent_id;
     const callId = callData.call_id || body.call_id;
-    const leadPhone = resolveRetellLeadPhone(callData, body);
+    const isInboundCall =
+      (Boolean(INBOUND_AGENT_ID) && agentId === INBOUND_AGENT_ID) ||
+      String(callData.direction || '').toLowerCase().trim() === 'inbound';
+    const leadPhone = resolveRetellLeadPhone(callData, body, {
+      isInboundCall,
+      inboundAgentId: INBOUND_AGENT_ID,
+    });
 
     const TARGET_AGENT_ID =
       this.configService.getOrThrow<string>('RETELL_OUTBOUND_AGENT_ID');
-    const INBOUND_AGENT_ID = this.configService.get<string>(
-      'RETELL_INBOUND_AGENT_ID',
-    );
     const FOLLOWUP_AGENT_ID =
       this.configService.get<string>('RETELL_AGENT_ID_FOLLOWUP') ||
       'agent_25c341a3bcc06e505b5ed2850c';
@@ -135,8 +143,6 @@ export class SheetsController {
       );
     }
 
-    const isInboundCall =
-      Boolean(INBOUND_AGENT_ID) && agentId === INBOUND_AGENT_ID;
     const shouldNurture =
       agentId === TARGET_AGENT_ID ||
       agentId === FOLLOWUP_AGENT_ID ||

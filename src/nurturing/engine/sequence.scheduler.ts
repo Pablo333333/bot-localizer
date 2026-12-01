@@ -527,10 +527,11 @@ export class SequenceScheduler {
     try {
       const requeued = await this.requeueFailedBalanceRuns();
       const orphans = await this.requeueOrphanBalanceHolds();
+      const timedOutRecovered = await this.requeueTransientTimeoutRuns();
       const missing = await this.enqueueMissingFollowupSteps();
-      if (requeued || orphans || missing) {
+      if (requeued || orphans || timedOutRecovered || missing) {
         this.logger.log(
-          `[FASE3][BULLMQ] reparación de secuencias reencoladas=${requeued} huerfanas=${orphans} pasosPerdidos=${missing}`,
+          `[FASE3][BULLMQ] reparación de secuencias reencoladas=${requeued} huerfanas=${orphans} timeoutsRecuperados=${timedOutRecovered} pasosPerdidos=${missing}`,
         );
       }
     } catch (err) {
@@ -541,7 +542,11 @@ export class SequenceScheduler {
     }
   }
 
-  async requeueStepRun(stepRunId: string, delayMs: number): Promise<void> {
+  async requeueStepRun(
+    stepRunId: string,
+    delayMs: number,
+    lastError: string = AWAITING_PROVIDER_BALANCE,
+  ): Promise<void> {
     const run = await this.prisma.sequenceStepRun.findUnique({
       where: { id: stepRunId },
       include: { enrollment: true, step: true },
@@ -570,7 +575,7 @@ export class SequenceScheduler {
         status: StepRunStatus.scheduled,
         finishedAt: null,
         startedAt: null,
-        lastError: AWAITING_PROVIDER_BALANCE,
+        lastError,
         scheduledFor,
       },
     });
@@ -710,6 +715,59 @@ export class SequenceScheduler {
       requeued += 1;
     }
     return requeued;
+  }
+
+  /**
+   * Recupera SequenceStepRun vencidos/failed por timeout transitorio de Google Sheets
+   * cuando el enrollment sigue activo y el lead no es terminal.
+   */
+  private async requeueTransientTimeoutRuns(): Promise<number> {
+    const candidates = await this.prisma.sequenceStepRun.findMany({
+      where: {
+        OR: [
+          {
+            status: StepRunStatus.failed,
+            lastError: { contains: 'timed out', mode: 'insensitive' },
+          },
+          {
+            status: StepRunStatus.scheduled,
+            lastError: { startsWith: 'sheets_check_retry:' },
+          },
+        ],
+      },
+      include: {
+        enrollment: { include: { lead: true } },
+        step: true,
+      },
+      take: 30,
+    });
+    let recovered = 0;
+    for (const run of candidates) {
+      if (run.enrollment.status !== EnrollmentStatus.active) continue;
+      const leadStatus = run.enrollment.lead.status;
+      if (
+        leadStatus === 'cerrado' ||
+        leadStatus === 'ilocalizable' ||
+        leadStatus === 'cita_programada' ||
+        leadStatus === 'interesado'
+      ) {
+        continue;
+      }
+      const nextSlot = alignToOutboundBusinessHours(new Date());
+      const delayMs =
+        Math.max(30_000, nextSlot.getTime() - Date.now()) +
+        recovered * 180_000;
+      const existing = run.jobId ? await this.queue.getJob(run.jobId) : null;
+      if (existing) {
+        const state = await existing.getState();
+        if (state === 'waiting' || state === 'delayed' || state === 'active') {
+          continue;
+        }
+      }
+      await this.requeueStepRun(run.id, delayMs, 'recovered_sheets_timeout');
+      recovered += 1;
+    }
+    return recovered;
   }
 
   /** Si el hold supera parks/edad → failed definitivo. */

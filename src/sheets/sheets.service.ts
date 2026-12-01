@@ -232,11 +232,15 @@ export class SheetsService implements OnModuleInit {
     const columnCount = sheetReadColumnCount(headers.length);
     const lastLetter = sheetReadLastColumnLetter(headers.length);
 
-    const probe = (await (
-      await this.doc.sheetsApi.get(
-        `values/${sheet.encodedA1SheetName}!A1:${lastLetter}`,
-      )
-    ).json()) as { range?: string };
+    const probe = await this.withSheetsReadRetry(
+      `probe ${sheet.title}`,
+      async () =>
+        (await (
+          await this.doc.sheetsApi.get(
+            `values/${sheet.encodedA1SheetName}!A1:${lastLetter}`,
+          )
+        ).json()) as { range?: string },
+    );
 
     const bounds = parseA1RangeRows(probe.range);
     const endRow = Math.max(bounds?.end ?? 1, 1);
@@ -248,23 +252,27 @@ export class SheetsService implements OnModuleInit {
     for (let start = 2; start <= endRow; start += pageSize) {
       const end = Math.min(endRow, start + pageSize - 1);
       const range = `${sheet.a1SheetName}!A${start}:${lastLetter}${end}`;
-      const grid = (await (
-        await this.doc.sheetsApi.get('', {
-          searchParams: {
-            includeGridData: 'true',
-            ranges: range,
-            fields:
-              'sheets.data(startRow,rowData(values(formattedValue,hyperlink,textFormatRuns,userEnteredValue,effectiveValue)))',
+      const grid = await this.withSheetsReadRetry(
+        `grid ${sheet.title} A${start}:${lastLetter}${end}`,
+        async () =>
+          (await (
+            await this.doc.sheetsApi.get('', {
+              searchParams: {
+                includeGridData: 'true',
+                ranges: range,
+                fields:
+                  'sheets.data(startRow,rowData(values(formattedValue,hyperlink,textFormatRuns,userEnteredValue,effectiveValue)))',
+              },
+            })
+          ).json()) as {
+            sheets?: Array<{
+              data?: Array<{
+                startRow?: number;
+                rowData?: Array<{ values?: unknown[] } | null>;
+              }>;
+            }>;
           },
-        })
-      ).json()) as {
-        sheets?: Array<{
-          data?: Array<{
-            startRow?: number;
-            rowData?: Array<{ values?: unknown[] } | null>;
-          }>;
-        }>;
-      };
+      );
 
       const block = grid.sheets?.[0]?.data?.[0];
       const startRowIndex0 = block?.startRow ?? start - 1;
@@ -291,8 +299,37 @@ export class SheetsService implements OnModuleInit {
     return { sheet, rows: allRows };
   }
 
+  private async withSheetsReadRetry<T>(
+    label: string,
+    fn: () => Promise<T>,
+  ): Promise<T> {
+    const delays = [500, 1500, 3000];
+    let lastError: unknown;
+    for (let attempt = 0; attempt <= delays.length; attempt++) {
+      try {
+        return await fn();
+      } catch (err) {
+        lastError = err;
+        const msg = err instanceof Error ? err.message : String(err);
+        const retryable =
+          /timeout|timed out|etimedout|econnreset|socket|429|500|502|503|504|rate|quota/i.test(
+            msg,
+          );
+        if (!retryable || attempt === delays.length) {
+          throw err;
+        }
+        const waitMs = delays[attempt];
+        this.logger.warn(
+          `[SheetsReadRetry] ${label} intento ${attempt + 1} falló (${msg}); reintentando en ${waitMs}ms`,
+        );
+        await new Promise((r) => setTimeout(r, waitMs));
+      }
+    }
+    throw lastError;
+  }
+
   private normalizePhoneDigits(p: unknown): string {
-    return String(p || '').replace(/\D/g, '').replace(/^34/, '');
+    return String(p || '').replace(/\D/g, '').replace(/^(?:34)+/, '');
   }
 
   async findLocalizadosRowByPhone(
@@ -841,6 +878,7 @@ export class SheetsService implements OnModuleInit {
       proximoSeguimiento?: string;
       motivoDisponibilidad?: string;
       ilocalizable?: 'SI' | 'NO';
+      disponibilidad?: 'SI' | 'NO';
     },
     hintRowNumber?: number | null,
   ): Promise<boolean> {
@@ -852,6 +890,7 @@ export class SheetsService implements OnModuleInit {
         r.get('Telefono1'),
         r.get('Telefono2'),
         r.get('Telefono3'),
+        r.get('Teléfono contacto1'),
         r.get('Teléfono contacto 1'),
       ].map((v) => this.normalizePhoneDigits(v));
       return tels.includes(target);
@@ -875,6 +914,16 @@ export class SheetsService implements OnModuleInit {
       Ilocalizable: fields.ilocalizable,
     };
     await this.updateTrackingCells(sheet, row.rowNumber, tracking, row);
+    if (fields.disponibilidad) {
+      const dispHeader =
+        findDisponibilidadHeader(sheet.headerValues || []) || 'Disponibilidad';
+      await this.updateSpecificCells(
+        sheet,
+        row.rowNumber,
+        { [dispHeader]: fields.disponibilidad },
+        row,
+      );
+    }
     return true;
   }
 
@@ -886,9 +935,10 @@ export class SheetsService implements OnModuleInit {
     sheet: GoogleSpreadsheetWorksheet,
     rowNumber: number,
     postId: number | string,
+    existingRow?: IsolatedSheetRow,
   ): Promise<void> {
     const fields = buildWpPublishWritebackFields(postId);
-    await this.updateTrackingCells(sheet, rowNumber, fields);
+    await this.updateTrackingCells(sheet, rowNumber, fields, existingRow);
     await this.writeWpPostIdColumnD(sheet, rowNumber, postId);
     await this.writePropietarioContactadoColumnK(sheet, rowNumber);
     this.logger.log(

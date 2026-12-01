@@ -12,6 +12,7 @@
  */
 import 'dotenv/config';
 import Retell from 'retell-sdk';
+import { INBOUND_SPANISH_SUMMARY_PROMPT } from '../src/retell/inbound-summary-language';
 
 type AnalysisField = {
   type: 'string' | 'enum' | 'boolean' | 'number';
@@ -60,6 +61,16 @@ const FIELD_PATCHES: Record<string, Partial<AnalysisField>> = {
     type: 'string',
     description:
       "Clasificación energética del inmueble SOLO si el interlocutor la menciona explícitamente en la llamada (No consta, Exento, En tramite, A, B, C, D, E, F, G). Si NO se menciona en la llamada, dejar completamente vacío ''.",
+  },
+  certificado_energetico: {
+    type: 'string',
+    description:
+      "Clasificación energética del inmueble SOLO si el interlocutor la menciona explícitamente en la llamada (No consta, Exento, En tramite, A, B, C, D, E, F, G). Si NO se menciona en la llamada, dejar completamente vacío ''.",
+  },
+  estado: {
+    type: 'string',
+    description:
+      "Estado físico de conservación del inmueble SOLO si el interlocutor lo confirma (Nuevo, Reformado, Buen estado, Buena conservación, Segunda mano - por Reformar, En construcción). NUNCA responder 'En tramite' ni inventar si no se habló.",
   },
 };
 
@@ -157,25 +168,52 @@ async function main(): Promise<void> {
 
   for (const agent of AGENTS) {
     const current = await client.agent.retrieve(agent.id);
+    const versionsPage = await client.agent.listVersions(agent.id);
+    const existingDraft = (versionsPage.items || []).find(
+      (v) => v.is_published === false,
+    );
     const nextSchema = mergeAnalysisSchema(
       current.post_call_analysis_data as AnalysisField[] | undefined,
       agent.isInbound,
     );
 
     console.log(
-      `  -> ${agent.label} (${agent.id}) current_version=${current.version} fields=${(current.post_call_analysis_data || []).length} -> ${nextSchema.length}`,
+      `  -> ${agent.label} (${agent.id}) current_version=${current.version} published=${current.is_published} existingDraft=${existingDraft?.version ?? 'none'} fields=${(current.post_call_analysis_data || []).length} -> ${nextSchema.length}`,
     );
 
     if (dryRun) continue;
 
+    let draftVersion: number;
+    if (existingDraft) {
+      draftVersion = existingDraft.version;
+    } else if (current.is_published === false) {
+      draftVersion = current.version;
+    } else {
+      const created = await client.agent.createVersion(agent.id, {
+        base_version: current.version,
+      });
+      draftVersion = created.version;
+      console.log(`     Creado borrador version=${draftVersion}`);
+    }
+
     await client.agent.update(agent.id, {
+      version: draftVersion,
       webhook_url: webhookUrl,
       post_call_analysis_data: nextSchema as any,
+      ...(agent.isInbound
+        ? {
+            language: 'es-ES',
+            analysis_summary_prompt: INBOUND_SPANISH_SUMMARY_PROMPT,
+          }
+        : {}),
     });
-    const updated = await client.agent.retrieve(agent.id);
-    await client.agent.publish(agent.id, { version: updated.version });
+    await client.agent.publish(agent.id, {
+      version: draftVersion,
+      version_description:
+        'Webhook auth (?secret) + post-call analysis schema saneado',
+    });
     console.log(
-      `     OK actualizado y publicado version=${updated.version} webhook=${maskedUrl}`,
+      `     OK actualizado y publicado version=${draftVersion} webhook=${maskedUrl}`,
     );
   }
 }

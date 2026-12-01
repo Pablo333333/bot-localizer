@@ -197,4 +197,19 @@ describe('RetellWebhookGuard', () => {
       ),
     ).resolves.toBe(true);
   });
+
+  it('acepta RETELL_TOOL_SECRET como query ?secret= cuando difiere de RETELL_WEBHOOK_SECRET', async () => {
+    const guard = makeGuard({
+      RETELL_WEBHOOK_SECRET: webhookSecret,
+      RETELL_TOOL_SECRET: 'tool_secret_dual_12345',
+    });
+
+    await expect(
+      guard.canActivate(
+        makeContext({
+          query: { secret: 'tool_secret_dual_12345' },
+        }),
+      ),
+    ).resolves.toBe(true);
+  });
 });

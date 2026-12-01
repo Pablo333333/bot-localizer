@@ -207,16 +207,16 @@ export class NoAnswerFollowupService {
     }
 
     const lead = await this.findOrCreateLeadFromCall(phoneRaw, callData, outcome);
-    const hintRowNumber =
-      extractSheetRowHintFromCall(callData) ?? lead.sheetsRowNumber;
+    const extractedRowHint = extractSheetRowHintFromCall(callData);
+    const hintRowNumber = extractedRowHint ?? lead.sheetsRowNumber;
     if (
-      hintRowNumber != null &&
-      lead.sheetsRowNumber == null
+      extractedRowHint != null &&
+      lead.sheetsRowNumber !== extractedRowHint
     ) {
       await this.prisma.lead
         .update({
           where: { id: lead.id },
-          data: { sheetsRowNumber: hintRowNumber },
+          data: { sheetsRowNumber: extractedRowHint },
         })
         .catch(() => undefined);
     }
@@ -262,8 +262,8 @@ export class NoAnswerFollowupService {
         `[FASE3][NO CONTACTAR] lead=${lead.id} opt-out en llamada — secuencias paradas=${stopped}. call=${callData.call_id || '?'}`,
       );
       if (this.sheets && lead.phone) {
-        void this.sheets
-          .updateTraceabilityByPhone(
+        try {
+          await this.sheets.updateTraceabilityByPhone(
             lead.phone,
             {
               estadoLead: 'No contactar',
@@ -271,8 +271,12 @@ export class NoAnswerFollowupService {
               motivoDisponibilidad: ownerCallClass.motive,
             },
             hintRowNumber,
-          )
-          .catch(() => undefined);
+          );
+        } catch (err) {
+          this.logger.warn(
+            `[Followup] No se pudo escribir trazabilidad NO_CONTACTAR lead=${lead.id}: ${err instanceof Error ? err.message : err}`,
+          );
+        }
       }
       return {
         outcome: CallOutcome.EXPLICIT_REJECTION,
@@ -324,17 +328,22 @@ export class NoAnswerFollowupService {
         `[FASE3][NO DISPONIBLE] lead=${lead.id} columna H=NO motivo="${motive}" — secuencias paradas=${stopped}. Sin WhatsApp, sin SMS y sin T+7/T+10. call=${callData.call_id || '?'}`,
       );
       if (this.sheets && lead.phone) {
-        void this.sheets
-          .updateTraceabilityByPhone(
+        try {
+          await this.sheets.updateTraceabilityByPhone(
             lead.phone,
             {
               estadoLead: 'No disponible',
               proximoSeguimiento: 'Cancelado (no disponible)',
               motivoDisponibilidad: motive,
+              disponibilidad: 'NO',
             },
             hintRowNumber,
-          )
-          .catch(() => undefined);
+          );
+        } catch (err) {
+          this.logger.warn(
+            `[Followup] No se pudo escribir trazabilidad NO_DISPONIBLE lead=${lead.id}: ${err instanceof Error ? err.message : err}`,
+          );
+        }
       }
       return {
         outcome,
@@ -382,8 +391,8 @@ export class NoAnswerFollowupService {
         `[FASE3][NO INTERESADO] lead=${lead.id} rechazo comercial sin marcar no disponible — secuencias paradas=${stopped}. call=${callData.call_id || '?'}`,
       );
       if (this.sheets && lead.phone) {
-        void this.sheets
-          .updateTraceabilityByPhone(
+        try {
+          await this.sheets.updateTraceabilityByPhone(
             lead.phone,
             {
               estadoLead: 'No interesado',
@@ -391,8 +400,12 @@ export class NoAnswerFollowupService {
               motivoDisponibilidad: ownerCallClass.motive,
             },
             hintRowNumber,
-          )
-          .catch(() => undefined);
+          );
+        } catch (err) {
+          this.logger.warn(
+            `[Followup] No se pudo escribir trazabilidad NO_INTERESADO lead=${lead.id}: ${err instanceof Error ? err.message : err}`,
+          );
+        }
       }
       return {
         outcome: CallOutcome.EXPLICIT_REJECTION,
@@ -442,17 +455,22 @@ export class NoAnswerFollowupService {
         `[FASE3][DISPONIBLE] lead=${lead.id} confirmado disponible — seguimientos de localización detenidos=${stopped}. call=${callData.call_id || '?'}`,
       );
       if (this.sheets && lead.phone) {
-        void this.sheets
-          .updateTraceabilityByPhone(
+        try {
+          await this.sheets.updateTraceabilityByPhone(
             lead.phone,
             {
               estadoLead: 'Disponible',
               proximoSeguimiento: 'Cancelado (disponible)',
               motivoDisponibilidad: ownerCallClass.motive,
+              disponibilidad: 'SI',
             },
             hintRowNumber,
-          )
-          .catch(() => undefined);
+          );
+        } catch (err) {
+          this.logger.warn(
+            `[Followup] No se pudo escribir trazabilidad DISPONIBLE lead=${lead.id}: ${err instanceof Error ? err.message : err}`,
+          );
+        }
       }
       return {
         outcome: CallOutcome.ANSWERED_SUCCESS,
@@ -490,8 +508,8 @@ export class NoAnswerFollowupService {
         `[FASE3][AMBIGUO] lead=${lead.id} respuesta ambigua en llamada — sin cambios críticos, marcado para revisión. call=${callData.call_id || '?'}`,
       );
       if (this.sheets && lead.phone) {
-        void this.sheets
-          .updateTraceabilityByPhone(
+        try {
+          await this.sheets.updateTraceabilityByPhone(
             lead.phone,
             {
               estadoLead: 'Pendiente revisión',
@@ -499,8 +517,12 @@ export class NoAnswerFollowupService {
               motivoDisponibilidad: ownerCallClass.motive,
             },
             hintRowNumber,
-          )
-          .catch(() => undefined);
+          );
+        } catch (err) {
+          this.logger.warn(
+            `[Followup] No se pudo escribir trazabilidad AMBIGUO lead=${lead.id}: ${err instanceof Error ? err.message : err}`,
+          );
+        }
       }
       return {
         outcome,
@@ -646,16 +668,20 @@ export class NoAnswerFollowupService {
       );
       await this.enrollments.stopActiveForLead(lead.id, 'answered_success');
       if (this.sheets && lead.phone) {
-        void this.sheets
-          .updateTraceabilityByPhone(
+        try {
+          await this.sheets.updateTraceabilityByPhone(
             lead.phone,
             {
               estadoLead: 'Contactado',
               proximoSeguimiento: 'Finalizado (contactado)',
             },
-            lead.sheetsRowNumber,
-          )
-          .catch(() => undefined);
+            hintRowNumber,
+          );
+        } catch (err) {
+          this.logger.warn(
+            `[Followup] No se pudo escribir trazabilidad ANSWERED_SUCCESS lead=${lead.id}: ${err instanceof Error ? err.message : err}`,
+          );
+        }
       }
       await this.prisma.lead.update({
         where: { id: lead.id },
@@ -811,8 +837,8 @@ export class NoAnswerFollowupService {
         },
       });
       if (this.sheets && lead.phone) {
-        void this.sheets
-          .updateTraceabilityByPhone(
+        try {
+          await this.sheets.updateTraceabilityByPhone(
             lead.phone,
             {
               estadoLead: 'Ilocalizable',
@@ -821,8 +847,12 @@ export class NoAnswerFollowupService {
               motivoDisponibilidad: lastAttemptNote,
             },
             hintRowNumber,
-          )
-          .catch(() => undefined);
+          );
+        } catch (err) {
+          this.logger.warn(
+            `[Followup] No se pudo escribir trazabilidad ILOCALIZABLE lead=${lead.id}: ${err instanceof Error ? err.message : err}`,
+          );
+        }
       }
       this.logger.log(
         `[FASE3][ESTADO] lead=${lead.id} → ILOCALIZABLE (llamada 3 sin contacto, outcome=${outcome}, fecha=${attemptDateMadrid}). Secuencia terminada, enrollments detenidos=${totalStopped}.`,
@@ -909,6 +939,7 @@ export class NoAnswerFollowupService {
           name: nameFromCall ? String(nameFromCall) : null,
           source: 'outbound',
           status: LeadStatus.NUEVO as any,
+          sheetsRowNumber: extractSheetRowHintFromCall(callData) ?? null,
           externalRef: callData.call_id ? String(callData.call_id) : null,
           metadata: {
             last_call_id: callData.call_id,

@@ -248,7 +248,10 @@ export class SheetsLeadSyncService {
         // Solo marcar Ilocalizable cuando aplica.
         Ilocalizable: status === 'ilocalizable' ? 'SI' : undefined,
         ...(headers.has('Estado lead')
-          ? { 'Estado lead': status }
+          ? {
+              'Estado lead':
+                status === 'ilocalizable' ? 'Ilocalizable' : status,
+            }
           : headers.has('Estado nurturing')
             ? { 'Estado nurturing': status }
             : {}),

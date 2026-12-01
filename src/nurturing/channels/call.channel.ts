@@ -133,7 +133,10 @@ export class CallChannel implements NurturingChannel {
             ? 't7'
             : 't0';
 
-      const sheetVars = await this.loadSheetVariables(toNumber);
+      const sheetVars = await this.loadSheetVariables(
+        toNumber,
+        payload.sheetsRowNumber,
+      );
       const dynamicVars: Record<string, string> = {
         ...sheetVars,
         nombre:
@@ -217,9 +220,13 @@ export class CallChannel implements NurturingChannel {
   /** Ficha Localizados de este teléfono, con las mismas claves que la primera llamada. */
   private async loadSheetVariables(
     phoneE164: string,
+    sheetsRowNumber?: number | null,
   ): Promise<Record<string, string>> {
     try {
-      const located = await this.sheets.findLocalizadosRowByPhone(phoneE164);
+      const located = await this.sheets.findLocalizadosRowByPhone(
+        phoneE164,
+        sheetsRowNumber,
+      );
       if (!located) {
         this.logger.warn(
           `[FASE3][LLAMADA] sin fila Localizados para ${phoneE164} — la rellamada sale sin ficha`,

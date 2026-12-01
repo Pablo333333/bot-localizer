@@ -93,7 +93,10 @@ const DISPONIBLE_RE =
   /\b(sigue\s+(actualmente\s+)?disponible|esta\s+(actualmente\s+)?disponible|confirmo\s+(que\s+)?(el\s+inmueble\s+)?(sigue|esta)\s+disponible|aun\s+(esta|sigue)\s+disponible|todavia\s+(esta|sigue)\s+disponible|si[,.]?\s*(sigue|esta)\s+disponible)\b/;
 
 const POSTPONE_RE =
-  /\b(pospon|mas\s+tarde|otro\s+dia|llamar\s+despues|llamame\s+(luego|despues|mas\s+tarde|manana)|callback|call\s+back|reagend|ahora\s+no\s+puedo|estoy\s+conduciendo|estoy\s+ocupad[oa]|mas\s+adelante)\b/;
+  /\b(pospon|mas\s+tarde|otro\s+dia|llamar\s+despues|llamame\s+(luego|despues|mas\s+tarde|manana)|llama\s+a\s+la|callback|call\s+back|reagend|ahora\s+(mismo\s+)?no\s+puedo|estoy\s+conduciendo|estoy\s+ocupad[oa]|estoy\s+trabajando|mas\s+adelante)\b/;
+
+const RENTED_BUT_FOR_SALE_RE =
+  /\b(pero\s+.*(vend|traspas|en\s+venta|en\s+traspaso)|lo\s+(estoy|estamos)\s+vendiendo|sigue\s+en\s+venta|esta\s+en\s+venta|se\s+vende)\b/;
 
 const EXPLICIT_CLASSIFICATIONS = new Set<CallOwnerClassification>([
   'NO_DISPONIBLE',
@@ -103,6 +106,31 @@ const EXPLICIT_CLASSIFICATIONS = new Set<CallOwnerClassification>([
   'AMBIGUO',
   'SIN_CONTACTO',
 ]);
+
+function isMinimalGreetingOnlySpeech(userSpeechFolded: string): boolean {
+  const tokens = userSpeechFolded
+    .replace(/[^a-z0-9\s]/g, ' ')
+    .trim()
+    .split(/\s+/)
+    .filter(Boolean);
+  if (tokens.length === 0) return true;
+  if (tokens.length > 2) return false;
+  const fillerTokens = new Set([
+    'si',
+    'hola',
+    'buenas',
+    'diga',
+    'digame',
+    'alo',
+    'vale',
+    'ok',
+    'oyes',
+    'oye',
+    'quien',
+    'es',
+  ]);
+  return tokens.every((t) => fillerTokens.has(t));
+}
 
 function inferUnavailableMotive(textFolded: string, explicitMotive: string): string {
   if (explicitMotive) return explicitMotive.slice(0, 200);
@@ -178,6 +206,29 @@ export function classifyRetellCall(
     };
   }
 
+  // Corte temprano del interlocutor (<20s) diciendo solo "Sí." / "Hola" antes de responder
+  // a la disponibilidad (evita falso DISPONIBLE si Retell alucina call_successful=true).
+  const hasTranscript = String(callData.transcript ?? '').trim().length > 0;
+  if (
+    hasTranscript &&
+    reason.includes('user_hangup') &&
+    durationMs > 0 &&
+    durationMs < 20_000 &&
+    isMinimalGreetingOnlySpeech(userSpeech) &&
+    !NO_CONTACTAR_RE.test(userSpeech) &&
+    !NO_DISPONIBLE_RE.test(userSpeech) &&
+    !NO_INTERESADO_RE.test(userSpeech) &&
+    !POSTPONE_RE.test(userSpeech) &&
+    !DISPONIBLE_RE.test(userSpeech)
+  ) {
+    return {
+      classification: 'SIN_CONTACTO',
+      motive: 'llamada_corta_sin_confirmacion',
+      isPostpone: false,
+      hadConversation: false,
+    };
+  }
+
   const hadConversation =
     callSuccessful === true ||
     durationMs >= 8_000 ||
@@ -194,7 +245,7 @@ export function classifyRetellCall(
     };
   }
 
-  // 2. Prioridad de negocio: NO_CONTACTAR > NO_DISPONIBLE > NO_INTERESADO > DISPONIBLE
+  // 2. Prioridad de negocio: NO_CONTACTAR > NO_DISPONIBLE > NO_INTERESADO > POSTPONE > DISPONIBLE
   if (NO_CONTACTAR_RE.test(combinedText)) {
     return {
       classification: 'NO_CONTACTAR',
@@ -218,17 +269,23 @@ export function classifyRetellCall(
     };
   }
 
-  // NO_DISPONIBLE: texto explícito o CAD disponibilidad=NO (sin ser solo rechazo comercial)
+  // NO_DISPONIBLE: texto explícito o CAD disponibilidad=NO (sin ser solo rechazo comercial ni alquilado-en-venta)
   const dispFromAnalysis = parseDisponibilidadConfirmada(
     cad.disponibilidad ?? collected.disponibilidad,
   );
-  const textSaysUnavailable = NO_DISPONIBLE_RE.test(combinedText);
+  const rawUnavailableMatch = NO_DISPONIBLE_RE.test(combinedText);
+  const rentedButForSale =
+    RENTED_BUT_FOR_SALE_RE.test(combinedText) &&
+    !/\b(vendid[oa]|traspasad[oa]|no\s+(esta|sigue)\s+disponible|retirado\s+del\s+mercado)\b/.test(
+      combinedText,
+    );
+  const textSaysUnavailable = rawUnavailableMatch && !rentedButForSale;
   const textSaysNotInterested = NO_INTERESADO_RE.test(combinedText);
 
   if (
     textSaysUnavailable ||
-    (hasExplicitClass && explicitClassRaw === 'NO_DISPONIBLE') ||
-    (dispFromAnalysis === 'NO' && !textSaysNotInterested)
+    (hasExplicitClass && explicitClassRaw === 'NO_DISPONIBLE' && !rentedButForSale) ||
+    (dispFromAnalysis === 'NO' && !textSaysNotInterested && !rentedButForSale)
   ) {
     return {
       classification: 'NO_DISPONIBLE',
@@ -252,14 +309,25 @@ export function classifyRetellCall(
     };
   }
 
-  // Posponer / devolver llamada más tarde (antes de marcar ambiguo si no confirmó disponibilidad)
+  // Posponer / devolver llamada más tarde: tiene prioridad sobre alucinaciones de disponibilidad=SI
   const isPostpone =
     POSTPONE_RE.test(combinedText) ||
     estado === 'posponer' ||
     estado === 'postpone';
+  const userConfirmedDisponible = DISPONIBLE_RE.test(userSpeech);
+
+  if (isPostpone && !userConfirmedDisponible) {
+    return {
+      classification: 'SIN_CONTACTO',
+      motive: explicitMotive || 'Pospuso la conversación para otro momento',
+      isPostpone: true,
+      hadConversation: true,
+    };
+  }
 
   if (
     DISPONIBLE_RE.test(combinedText) ||
+    rentedButForSale ||
     (hasExplicitClass && explicitClassRaw === 'DISPONIBLE') ||
     (dispFromAnalysis === 'SI' &&
       (callSuccessful === true || userSpeech.length >= 4))
@@ -268,15 +336,6 @@ export function classifyRetellCall(
       classification: 'DISPONIBLE',
       motive: explicitMotive || 'Confirmado disponible en llamada',
       isPostpone,
-      hadConversation: true,
-    };
-  }
-
-  if (isPostpone) {
-    return {
-      classification: 'SIN_CONTACTO',
-      motive: explicitMotive || 'Pospuso la conversación para otro momento',
-      isPostpone: true,
       hadConversation: true,
     };
   }
@@ -366,6 +425,11 @@ export function extractSafeCallPropertyCad(
   // DISPONIBLE
   merged.disponibilidad = 'SI';
 
+  // "En tramite" no es un estado físico del inmueble (solo aplica a certificación energética)
+  if (/^en\s+tr[aá]mite$/i.test(String(merged.estado ?? '').trim())) {
+    delete merged.estado;
+  }
+
   // Evitar alucinación de "En tramite" cuando el certificado energético no se mencionó en la llamada.
   const combinedText = fold(
     `${callData.transcript || ''} ${callData.call_analysis?.call_summary || ''}`,
@@ -381,6 +445,14 @@ export function extractSafeCallPropertyCad(
     if (fold(merged.certificado_energetico) === 'en tramite') {
       delete merged.certificado_energetico;
     }
+  }
+
+  // Si call_successful es false, no auto-publicar ni volcar descripciones generadas sin confirmación
+  if (callData.call_analysis?.call_successful === false) {
+    delete merged['publicacion_autorizada?'];
+    delete merged.publicacion_autorizada;
+    delete merged.descripcion_generada;
+    delete merged.descripcion_propietario;
   }
 
   // Nunca usar "0" de Ilocalizable de Retell cuando sí se habló con el propietario

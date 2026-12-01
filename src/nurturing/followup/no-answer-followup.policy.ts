@@ -104,7 +104,7 @@ function isNoContactOutcome(outcome: CallOutcome): boolean {
  * Secuencia fija de Toni (no depende del canal por env):
  * - Llamada 1, contesta y cuelga (o no contesta): WhatsApp con enlace y se programa la llamada 2.
  * - Llamada 2, contesta y cuelga (o no contesta): SMS de respaldo y se programa la llamada 3.
- * - Llamada 3, no contesta: ILOCALIZABLE y fin.
+ * - Llamada 3, no contesta o cuelga: ILOCALIZABLE y fin.
  */
 export function planToniSequence(
   phase: NurturingCallPhase,
@@ -136,7 +136,7 @@ export function planToniSequence(
       scheduleNextCall: true,
     };
   }
-  if (phase === 't10' && noContact) {
+  if (phase === 't10' && continueFlow) {
     return {
       ...none,
       markIlocalizable: true,

@@ -82,20 +82,56 @@ export function extractSpanishMobileDigits(digitsRaw: string): string | null {
   return null;
 }
 
-/** Formato E.164 España (+34…) usado por Retell / Twilio */
+/** Formato E.164 válido para Retell / Twilio: preserva +31, +33, etc. y normaliza España (+34). */
 export function formatE164Spain(rawPhone: string): string {
+  let value = String(rawPhone ?? '').trim();
+  if (value.toLowerCase().startsWith('whatsapp:')) {
+    value = value.slice('whatsapp:'.length).trim();
+  }
+  let cleaned = value.replace(/[\s\-().\/]/g, '');
+  // Corregir prefijo duplicado "+34+31..." o "34+31..." o "+34+34..."
+  cleaned = cleaned.replace(/^\+?34(?=\+\d)/, '');
+  if (cleaned.startsWith('00')) {
+    cleaned = `+${cleaned.slice(2)}`;
+  }
+
+  if (cleaned.startsWith('+')) {
+    const digits = cleaned.slice(1).replace(/\D/g, '');
+    if (!digits) {
+      throw new Error('Phone number is empty after normalization');
+    }
+    const collapsed = collapseDuplicateCountryPrefixes(digits);
+    // Si trae prefijo internacional distinto de +34 (ej. +31, +33, +44, +351), conservarlo tal cual.
+    if (!collapsed.startsWith('34') && collapsed.length >= 8 && collapsed.length <= 15) {
+      return `+${collapsed}`;
+    }
+    const mobile = extractSpanishMobileDigits(collapsed);
+    if (mobile) return `+34${mobile}`;
+    return `+${collapsed}`;
+  }
+
   const normalized = normalizePhone(rawPhone);
   const collapsed = collapseDuplicateCountryPrefixes(
     normalized.replace(/\D/g, ''),
   );
-  const mobile = extractSpanishMobileDigits(collapsed);
-  if (mobile) return `+34${mobile}`;
-
   if (collapsed.startsWith('34') && collapsed.length >= 11) {
-    return `+${collapsed}`;
+    const mobile = extractSpanishMobileDigits(collapsed);
+    return mobile ? `+34${mobile}` : `+${collapsed}`;
   }
   if (collapsed.length === 9) return `+34${collapsed}`;
-  if (collapsed.startsWith('34')) return `+${collapsed}`;
+  if (
+    collapsed.length >= 10 &&
+    collapsed.length <= 15 &&
+    !collapsed.startsWith('34') &&
+    ['351', '31', '33', '39', '44', '49'].some((cc) => collapsed.startsWith(cc))
+  ) {
+    return `+${collapsed}`;
+  }
+  const mobile = extractSpanishMobileDigits(collapsed);
+  if (mobile) return `+34${mobile}`;
+  if (collapsed.length >= 10 && collapsed.length <= 15) {
+    return `+${collapsed}`;
+  }
   return `+34${collapsed}`;
 }
 

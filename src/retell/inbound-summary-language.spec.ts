@@ -1,9 +1,11 @@
+import { ConfigService } from '@nestjs/config';
 import {
   buildInboundSpanishSummaryOverride,
   INBOUND_SPANISH_SUMMARY_PROMPT,
   interpretRetellHttpResponse,
   retellRequest,
 } from './inbound-summary-language';
+import { InboundSummaryLanguageService } from './inbound-summary-language.service';
 
 describe('inbound summary language', () => {
   it('fuerza el resumen de la llamada inbound en español', () => {
@@ -87,5 +89,61 @@ describe('inbound summary language', () => {
 
     expect(body).toBeNull();
     expect(fetchImpl).toHaveBeenCalledTimes(1);
+  });
+
+  it('ensureSpanishSummary crea borrador, actualiza con ?version= y publica sin 422', async () => {
+    const requests: Array<{ url: string; method: string; body?: string }> = [];
+    const fetchImpl = jest.fn(async (url: string, init?: RequestInit) => {
+      requests.push({
+        url,
+        method: String(init?.method),
+        body: init?.body ? String(init.body) : undefined,
+      });
+      if (url.includes('/get-agent/')) {
+        return new Response(
+          JSON.stringify({
+            agent_id: 'agent_inbound',
+            version: 3,
+            is_published: true,
+            analysis_summary_prompt: null,
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } },
+        );
+      }
+      if (url.includes('/list-agent-versions/')) {
+        return new Response(
+          JSON.stringify([{ version: 3, is_published: true }]),
+          { status: 200, headers: { 'content-type': 'application/json' } },
+        );
+      }
+      if (url.includes('/create-agent-version/')) {
+        return new Response(
+          JSON.stringify({ version: 4, is_published: false }),
+          { status: 200, headers: { 'content-type': 'application/json' } },
+        );
+      }
+      return new Response('', {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      });
+    });
+
+    const service = new InboundSummaryLanguageService({
+      get: () => undefined,
+    } as unknown as ConfigService);
+
+    await service.ensureSpanishSummary(
+      'key_test',
+      'agent_inbound',
+      fetchImpl as unknown as typeof fetch,
+    );
+
+    expect(requests.map((r) => `${r.method} ${r.url}`)).toEqual([
+      'GET https://api.retellai.com/get-agent/agent_inbound',
+      'GET https://api.retellai.com/list-agent-versions/agent_inbound',
+      'POST https://api.retellai.com/create-agent-version/agent_inbound',
+      'PATCH https://api.retellai.com/update-agent/agent_inbound?version=4',
+      'POST https://api.retellai.com/publish-agent-version/agent_inbound',
+    ]);
   });
 });

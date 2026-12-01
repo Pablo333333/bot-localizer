@@ -37,13 +37,16 @@ export class InboundSummaryLanguageService implements OnModuleInit {
     }
   }
 
-  private async ensureSpanishSummary(
+  async ensureSpanishSummary(
     apiKey: string,
     agentId: string,
+    fetchImpl: typeof fetch = fetch,
   ): Promise<void> {
-    const current = await this.readAgent(apiKey, agentId);
+    const current = await this.readAgent(apiKey, agentId, fetchImpl);
     const prompt = String(current?.analysis_summary_prompt ?? '');
     const published = current?.is_published === true;
+    const currentVersion =
+      typeof current?.version === 'number' ? current.version : undefined;
 
     if (prompt === INBOUND_SPANISH_SUMMARY_PROMPT && published) {
       this.logger.log(
@@ -52,46 +55,101 @@ export class InboundSummaryLanguageService implements OnModuleInit {
       return;
     }
 
-    if (prompt !== INBOUND_SPANISH_SUMMARY_PROMPT) {
-      await retellRequest({
-        fetchImpl: fetch,
+    let draftVersion = currentVersion;
+    if (published) {
+      const existingDraft = await this.findExistingDraftVersion(
         apiKey,
-        method: 'PATCH',
-        path: `/update-agent/${encodeURIComponent(agentId)}`,
-        jsonBody: { analysis_summary_prompt: INBOUND_SPANISH_SUMMARY_PROMPT },
-        requireJsonBody: false,
-      });
-      const confirmed = await this.readAgent(apiKey, agentId);
-      if (
-        String(confirmed?.analysis_summary_prompt ?? '') !==
-        INBOUND_SPANISH_SUMMARY_PROMPT
-      ) {
-        throw new Error(
-          'Retell aceptó el update pero el agente sigue sin el prompt en español',
-        );
+        agentId,
+        fetchImpl,
+      );
+      if (existingDraft != null) {
+        draftVersion = existingDraft;
+      } else {
+        const created = await retellRequest({
+          fetchImpl,
+          apiKey,
+          method: 'POST',
+          path: `/create-agent-version/${encodeURIComponent(agentId)}`,
+          jsonBody:
+            currentVersion != null ? { base_version: currentVersion } : {},
+          requireJsonBody: true,
+        });
+        if (typeof created?.version === 'number') {
+          draftVersion = created.version;
+        }
       }
     }
 
-    const toPublish = await this.readAgent(apiKey, agentId);
+    if (draftVersion == null) {
+      throw new Error(
+        `No se pudo determinar versión borrador para agent=${agentId}`,
+      );
+    }
+
     await retellRequest({
-      fetchImpl: fetch,
+      fetchImpl,
+      apiKey,
+      method: 'PATCH',
+      path: `/update-agent/${encodeURIComponent(agentId)}?version=${encodeURIComponent(String(draftVersion))}`,
+      jsonBody: {
+        language: 'es-ES',
+        analysis_summary_prompt: INBOUND_SPANISH_SUMMARY_PROMPT,
+      },
+      requireJsonBody: false,
+    });
+
+    await retellRequest({
+      fetchImpl,
       apiKey,
       method: 'POST',
       path: `/publish-agent-version/${encodeURIComponent(agentId)}`,
-      jsonBody: { version: toPublish?.version },
+      jsonBody: { version: draftVersion },
       requireJsonBody: false,
     });
     this.logger.log(
-      `[Retell inbound] agent=${agentId} actualizado y publicado: call_summary siempre en español.`,
+      `[Retell inbound] agent=${agentId} actualizado y publicado (v${draftVersion}): call_summary siempre en español.`,
     );
+  }
+
+  private async findExistingDraftVersion(
+    apiKey: string,
+    agentId: string,
+    fetchImpl: typeof fetch,
+  ): Promise<number | null> {
+    try {
+      const res = await fetchImpl(
+        `https://api.retellai.com/list-agent-versions/${encodeURIComponent(agentId)}`,
+        {
+          method: 'GET',
+          headers: {
+            Authorization: `Bearer ${apiKey}`,
+            Accept: 'application/json',
+          },
+        },
+      );
+      if (!res.ok) return null;
+      const raw = (await res.json()) as unknown;
+      const items = Array.isArray(raw)
+        ? raw
+        : raw && typeof raw === 'object' && Array.isArray((raw as any).items)
+          ? (raw as any).items
+          : [];
+      const draft = items.find(
+        (v: any) => v && v.is_published === false && typeof v.version === 'number',
+      );
+      return draft ? draft.version : null;
+    } catch {
+      return null;
+    }
   }
 
   private async readAgent(
     apiKey: string,
     agentId: string,
+    fetchImpl: typeof fetch = fetch,
   ): Promise<Record<string, unknown> | null> {
     return retellRequest({
-      fetchImpl: fetch,
+      fetchImpl,
       apiKey,
       method: 'GET',
       path: `/get-agent/${encodeURIComponent(agentId)}`,

@@ -6,7 +6,12 @@ import {
   EnrollmentStatus,
   LeadStatus as PrismaLeadStatus,
   Prisma,
+  StepRunStatus,
 } from '@prisma/client';
+import {
+  isLeadCommercialRejection,
+  isLeadDoNotContact,
+} from '../../outbound/outbound-fase1-guard';
 import { PrismaService } from '../../prisma/prisma.service';
 import { SheetsService } from '../../sheets/sheets.service';
 import type { IsolatedSheetRow } from '../../sheets/sheet-row-isolation';
@@ -43,6 +48,7 @@ import {
   resolveMaxDailyPhase3Leads,
 } from '../phase3-quota';
 import {
+  TEMPLATE_CALL_FOLLOWUP_D10,
   TEMPLATE_WA_T0,
   resolveToniBookingLink,
   resolveWhatsappSeguimientoContentSid,
@@ -477,6 +483,36 @@ export class SheetsBackfillUnreachedService {
       }
       const existingMeta =
         (lead.metadata as Record<string, unknown> | null) || {};
+      const dispMeta = String(existingMeta.disponibilidad ?? '')
+        .trim()
+        .toUpperCase();
+      const ownerClass = String(existingMeta.owner_classification ?? '')
+        .trim()
+        .toUpperCase();
+      if (
+        isLeadDoNotContact(existingMeta) ||
+        isLeadCommercialRejection({ status: lead.status, metadata: existingMeta }) ||
+        dispMeta === 'NO' ||
+        dispMeta === 'SI' ||
+        ownerClass === 'NO_DISPONIBLE' ||
+        ownerClass === 'NO_CONTACTAR' ||
+        ownerClass === 'NO_INTERESADO' ||
+        ownerClass === 'DISPONIBLE' ||
+        String(existingMeta.last_phase ?? '').trim().toLowerCase() === 't10'
+      ) {
+        return { action: 'terminal' };
+      }
+      const executedT10 = await this.prisma.sequenceStepRun.findFirst({
+        where: {
+          enrollment: { leadId: lead.id },
+          step: { templateKey: TEMPLATE_CALL_FOLLOWUP_D10 },
+          status: { in: [StepRunStatus.sent, StepRunStatus.processing] },
+        },
+        select: { id: true },
+      });
+      if (executedT10) {
+        return { action: 'terminal' };
+      }
       lead = await this.prisma.lead.update({
         where: { id: lead.id },
         data: {

@@ -123,4 +123,17 @@ describe('buildRetellDynamicVariables', () => {
     expect(variables.disponibilidad).toBe('Alquiler');
     expect(variables.contrato).toBe('Alquiler');
   });
+
+  it('resuelve telefono_contacto_1 aunque venga en Teléfono contacto1', () => {
+    const row = fakeRow({
+      'Teléfono contacto1': '+34656858628',
+      'Nombre contacto1': 'Ana',
+    });
+    expect(resolveOutboundContactIndex(row, '+34656858628')).toBe(1);
+    const { variables } = buildRetellDynamicVariables(row, {
+      phoneE164: '+34656858628',
+    });
+    expect(variables.telefono_contacto_1).toBe('+34656858628');
+    expect(variables.target_contact).toBe('contacto_1');
+  });
 });

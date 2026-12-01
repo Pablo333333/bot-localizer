@@ -164,10 +164,14 @@ describe('planToniSequence', () => {
     });
   });
 
-  it('llamada 3 cuelgue no cierra como ilocalizable', () => {
-    expect(planToniSequence('t10', CallOutcome.HANGUP)).toMatchObject({
-      markIlocalizable: false,
-      endSequence: false,
+  it('llamada 3 cuelgue también cierra como ilocalizable', () => {
+    expect(planToniSequence('t10', CallOutcome.HANGUP)).toEqual({
+      sendWhatsApp: false,
+      sendSms: false,
+      enroll: false,
+      scheduleNextCall: false,
+      markIlocalizable: true,
+      endSequence: true,
     });
   });
 });
