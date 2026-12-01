@@ -84,7 +84,10 @@ const NO_CONTACTAR_RE =
   /\b(no\s+me\s+(vuelvas?\s+a\s+)?(llamar|llames?|llameis|escribir|escribas?|escribais|contactar|contactes?|contacteis)|no\s+volver\s+a\s+(ser\s+)?(llamar|llamad[oa]|contactar|contactad[oa]|escribir|molestar)|no\s+contactar|no\s+molestar|no\s+me\s+molest|deja\s+de\s+(llamar|escribir|contactar)|sac(ar|a|ad)\s+(mi\s+(numero|telefono)\s+)?de\s+la\s+lista|quit(ar|a|ad)\s+(mi\s+(numero|telefono)\s+)?de\s+la\s+lista|borr(ar|a|ad)\s+mi\s+(numero|telefono)|darme\s+de\s+baja|opt[\s-]?out)\b/;
 
 const NO_DISPONIBLE_RE =
-  /\b(ya\s+(esta|se\s+ha|fue)\s+(alquilad[oa]|vendid[oa]|traspasad[oa]|reservad[oa]|ocupad[oa])|ya\s+se\s+(alquilo|vendio|traspaso)|esta\s+(alquilad[oa]|vendid[oa]|traspasad[oa]|ocupad[oa])|ya\s+no\s+(esta|se\s+encuentra)\s+disponible|no\s+(esta|sigue)\s+disponible|no\s+disponible|lo\s+he\s+(alquilado|vendido|traspasado)|lo\s+alquile|lo\s+vendi|lo\s+traspase|cerrado\s+el\s+local|retirado\s+del\s+mercado)\b/;
+  /\b(ya\s+(esta|se\s+ha|fue)\s+(alquilad[oa]|vendid[oa]|traspasad[oa]|reservad[oa]|ocupad[oa])|ya\s+se\s+(alquilo|vendio|traspaso)|esta\s+(alquilad[oa]|vendid[oa]|traspasad[oa]|ocupad[oa])|ya\s+no\s+(esta|se\s+encuentra)\s+disponible|no\s+(esta|sigue)\s+disponible|no\s+esta\s+en\s+(venta|alquiler|traspaso)|no\s+disponible|lo\s+he\s+(alquilado|vendido|traspasado)|lo\s+alquile|lo\s+vendi|lo\s+traspase|cerrado\s+el\s+local|retirado\s+del\s+mercado)\b/;
+
+const CALL_SCREEN_RE =
+  /graba\s+tu\s+nombre\s+y\s+el\s+motivo|comprobare\s+si\s+esta\s+persona\s+(esta\s+)?disponible|no\s+cuelgues,?\s+por\s+favor|ha\s+llamado\s+al\s+(buzon|boton)\s+de\s+voz/;
 
 const NO_INTERESADO_RE =
   /\b(no\s+(le|me|nos)\s+interesa|no\s+estoy\s+interesad[oa]|no\s+quiere\s+(publicar|usar|el\s+servicio|dar\s+datos|colaborar)|no\s+quiero\s+(publicar|usar|el\s+servicio|inmobiliarias?|agencias?|portales?)|rechaz[oa]|rechazad[oa]|mostro\s+desconfianza|no\s+autoriza|paso\s+del\s+servicio|no\s+gracias)\b/;
@@ -96,7 +99,7 @@ const POSTPONE_RE =
   /\b(pospon|mas\s+tarde|otro\s+dia|llamar\s+despues|llamame\s+(luego|despues|mas\s+tarde|manana)|llama\s+a\s+la|callback|call\s+back|reagend|ahora\s+(mismo\s+)?no\s+puedo|estoy\s+conduciendo|estoy\s+ocupad[oa]|estoy\s+trabajando|mas\s+adelante)\b/;
 
 const RENTED_BUT_FOR_SALE_RE =
-  /\b(pero\s+.*(vend|traspas|en\s+venta|en\s+traspaso)|lo\s+(estoy|estamos)\s+vendiendo|sigue\s+en\s+venta|esta\s+en\s+venta|se\s+vende)\b/;
+  /\b(alquilad[oa][\s\S]{0,140}(vendiendo|en\s+venta|traspasando|en\s+traspaso|se\s+vende|se\s+traspasa)|lo\s+(estoy|estamos)\s+(vendiendo|traspasando)|sigue\s+en\s+venta|(?<!\bno\s)esta\s+en\s+venta)\b/;
 
 const EXPLICIT_CLASSIFICATIONS = new Set<CallOwnerClassification>([
   'NO_DISPONIBLE',
@@ -175,17 +178,30 @@ export function classifyRetellCall(
     cad.motivo_clasificacion || cad.motivo_disponibilidad || '',
   ).trim();
 
-  // 1. Sin contacto real (buzón, no contesta, ocupado, fallo de marcación)
+  // 1. Sin contacto real (buzón, call-screen, no contesta, ocupado, fallo de marcación)
+  const userWithoutCallScreen = userSpeech
+    .replace(/hola[.,]?\s*/g, ' ')
+    .replace(/graba\s+tu\s+nombre\s+y\s+el\s+motivo\s+de\s+la\s+llamada\s+y\s+comprobare\s+si\s+esta\s+persona\s+(esta\s+)?disponible[.,]?/g, ' ')
+    .replace(/gracias[^.?!]*no\s+cuelgues[^.?!]*[.,]?/g, ' ')
+    .trim();
+  const isCallScreenOnly =
+    CALL_SCREEN_RE.test(userSpeech) &&
+    (isMinimalGreetingOnlySpeech(userWithoutCallScreen) ||
+      /\bes\s+ia\b/.test(userWithoutCallScreen));
+
   if (
     status === 'not_connected' ||
     inVoicemail ||
     isNoContactReason(reason) ||
     summary.includes('buzon de voz') ||
-    summary.includes('contestador')
+    summary.includes('contestador') ||
+    isCallScreenOnly
   ) {
     return {
       classification: 'SIN_CONTACTO',
-      motive: reason || status || 'sin_contacto',
+      motive: isCallScreenOnly
+        ? 'contestador_call_screen'
+        : reason || status || 'sin_contacto',
       isPostpone: false,
       hadConversation: false,
     };
@@ -276,16 +292,28 @@ export function classifyRetellCall(
   const rawUnavailableMatch = NO_DISPONIBLE_RE.test(combinedText);
   const rentedButForSale =
     RENTED_BUT_FOR_SALE_RE.test(combinedText) &&
-    !/\b(vendid[oa]|traspasad[oa]|no\s+(esta|sigue)\s+disponible|retirado\s+del\s+mercado)\b/.test(
+    !/\b(vendid[oa]|traspasad[oa]|retirado\s+del\s+mercado)\b/.test(
       combinedText,
     );
   const textSaysUnavailable = rawUnavailableMatch && !rentedButForSale;
   const textSaysNotInterested = NO_INTERESADO_RE.test(combinedText);
+  // Si call_successful es false y no hay texto ni discurso del usuario que indique no-disponible,
+  // no confiar en alucinación disponibilidad='NO' de Retell (ej. cortes/silencios).
+  const userSpokeSubstantive = userSpeech.length >= 6;
+  const cadUnavailableTrusted =
+    dispFromAnalysis === 'NO' &&
+    !textSaysNotInterested &&
+    !rentedButForSale &&
+    (callSuccessful === true ||
+      (hasExplicitClass && explicitClassRaw === 'NO_DISPONIBLE' && userSpokeSubstantive));
 
   if (
     textSaysUnavailable ||
-    (hasExplicitClass && explicitClassRaw === 'NO_DISPONIBLE' && !rentedButForSale) ||
-    (dispFromAnalysis === 'NO' && !textSaysNotInterested && !rentedButForSale)
+    (hasExplicitClass &&
+      explicitClassRaw === 'NO_DISPONIBLE' &&
+      !rentedButForSale &&
+      (callSuccessful === true || userSpokeSubstantive)) ||
+    cadUnavailableTrusted
   ) {
     return {
       classification: 'NO_DISPONIBLE',
@@ -412,19 +440,6 @@ export function extractSafeCallPropertyCad(
     merged.target_contact = llm.target_contact;
   }
 
-  if (result.classification === 'NO_INTERESADO') {
-    // Rechazo comercial: NO marcar inmueble como no disponible ni autorizado para publicar.
-    delete merged.disponibilidad;
-    delete merged['publicacion_autorizada?'];
-    delete merged.publicacion_autorizada;
-    delete merged.descripcion_generada;
-    delete merged.descripcion_propietario;
-    return merged;
-  }
-
-  // DISPONIBLE
-  merged.disponibilidad = 'SI';
-
   // "En tramite" no es un estado físico del inmueble (solo aplica a certificación energética)
   if (/^en\s+tr[aá]mite$/i.test(String(merged.estado ?? '').trim())) {
     delete merged.estado;
@@ -447,6 +462,22 @@ export function extractSafeCallPropertyCad(
     }
   }
 
+  // Nunca usar "0" de Ilocalizable de Retell cuando sí se habló con el propietario
+  delete merged.Ilocalizable;
+
+  if (result.classification === 'NO_INTERESADO') {
+    // Rechazo comercial: NO marcar inmueble como no disponible ni autorizado para publicar.
+    delete merged.disponibilidad;
+    delete merged['publicacion_autorizada?'];
+    delete merged.publicacion_autorizada;
+    delete merged.descripcion_generada;
+    delete merged.descripcion_propietario;
+    return merged;
+  }
+
+  // DISPONIBLE
+  merged.disponibilidad = 'SI';
+
   // Si call_successful es false, no auto-publicar ni volcar descripciones generadas sin confirmación
   if (callData.call_analysis?.call_successful === false) {
     delete merged['publicacion_autorizada?'];
@@ -454,9 +485,6 @@ export function extractSafeCallPropertyCad(
     delete merged.descripcion_generada;
     delete merged.descripcion_propietario;
   }
-
-  // Nunca usar "0" de Ilocalizable de Retell cuando sí se habló con el propietario
-  delete merged.Ilocalizable;
 
   return merged;
 }

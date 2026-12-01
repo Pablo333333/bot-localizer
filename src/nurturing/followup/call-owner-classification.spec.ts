@@ -254,4 +254,96 @@ describe('call-owner-classification', () => {
     const safeCad = extractSafeCallPropertyCad(row414, res);
     expect(safeCad.disponibilidad).toBe('SI');
   });
+
+  it('clasifica "No está en venta" como NO_DISPONIBLE aunque Retell devuelva disponibilidad=SI', () => {
+    const call346 = {
+      call_id: 'call_ccf69f26d3eedd2009b08578961',
+      duration_ms: 13000,
+      call_status: 'ended',
+      disconnection_reason: 'user_hangup',
+      transcript: 'Agent: ¿Sigue disponible?\nUser: No está en venta.',
+      call_analysis: {
+        call_successful: true,
+        call_summary: 'El usuario confirmó que no está en venta.',
+        custom_analysis_data: {
+          disponibilidad: 'SI',
+          'publicacion_autorizada?': 'SI',
+        },
+      },
+    };
+    const res = classifyRetellCall(call346);
+    expect(res.classification).toBe('NO_DISPONIBLE');
+    expect(extractSafeCallPropertyCad(call346, res)).toEqual({
+      disponibilidad: 'NO',
+    });
+  });
+
+  it('no marca NO_DISPONIBLE si call_successful=false y el interlocutor no habló ni mencionó indisponibilidad', () => {
+    const silentHangup11s = {
+      call_id: 'call_bc39037d7052e7202c617693268',
+      duration_ms: 11000,
+      call_status: 'ended',
+      disconnection_reason: 'user_hangup',
+      transcript: 'Agent: Hola Jorge, ¿le pillo en un momento?',
+      call_analysis: {
+        call_successful: false,
+        call_summary: 'El usuario colgó sin responder.',
+        custom_analysis_data: {
+          disponibilidad: 'NO',
+        },
+      },
+    };
+    const res11 = classifyRetellCall(silentHangup11s);
+    expect(res11.classification).toBe('SIN_CONTACTO');
+    expect(extractSafeCallPropertyCad(silentHangup11s, res11)).toEqual({});
+
+    const silentHangup27s = {
+      ...silentHangup11s,
+      duration_ms: 27000,
+    };
+    const res27 = classifyRetellCall(silentHangup27s);
+    expect(res27.classification).toBe('AMBIGUO');
+    expect(extractSafeCallPropertyCad(silentHangup27s, res27)).toEqual({});
+  });
+
+  it('clasifica filtro de llamadas (Google Call Screen) sin conversación real como SIN_CONTACTO', () => {
+    const screenCall = {
+      call_id: 'call_cc2343ba25003f3b3b61f0b6fc5',
+      duration_ms: 45000,
+      call_status: 'ended',
+      disconnection_reason: 'user_hangup',
+      transcript:
+        'User: Hola. Graba tu nombre y el motivo de la llamada y comprobaré si esta persona está disponible.\nUser: Gracias, no cuelgues, por favor.\nUser: Sí, dígame.',
+      call_analysis: {
+        call_successful: true,
+        call_summary: 'Llamada atendida por filtro automático.',
+        custom_analysis_data: { disponibilidad: 'SI' },
+      },
+    };
+    const res = classifyRetellCall(screenCall);
+    expect(res.classification).toBe('SIN_CONTACTO');
+    expect(extractSafeCallPropertyCad(screenCall, res)).toEqual({});
+  });
+
+  it('en NO_INTERESADO también filtra certificacion "En tramite" alucinada', () => {
+    const rejected = {
+      duration_ms: 34000,
+      call_status: 'ended',
+      disconnection_reason: 'user_hangup',
+      transcript: 'User: Usted no es una persona, no me interesa.',
+      call_analysis: {
+        call_successful: false,
+        call_summary: 'El usuario mostró desconfianza.',
+        custom_analysis_data: {
+          certificacion: 'En tramite',
+          estado: 'En tramite',
+        },
+      },
+    };
+    const res = classifyRetellCall(rejected);
+    expect(res.classification).toBe('NO_INTERESADO');
+    const safeCad = extractSafeCallPropertyCad(rejected, res);
+    expect(safeCad.certificacion).toBeUndefined();
+    expect(safeCad.estado).toBeUndefined();
+  });
 });
