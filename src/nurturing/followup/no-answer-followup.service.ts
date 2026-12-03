@@ -27,6 +27,7 @@ import {
   NURTURING_PHASE3_DISABLED_LOG,
   isNurturingPhase3Enabled,
 } from '../phase3-enabled';
+import { SMS_AUTOMATION_DISABLED_LOG } from '../sms-automation';
 import {
   PAUSE_ALL_AUTOMATIONS_LOG,
   isPauseAllAutomations,
@@ -1158,7 +1159,13 @@ export class NoAnswerFollowupService {
     }
 
     // Solo SMS planificado (T+7). Nunca como fallback de un WA fallido.
-    if (opts.sms) {
+    // SMS_AUTOMATION_ENABLED=false: se omite aquí (sin Twilio, sin CommunicationLog,
+    // sin error); la llamada 3 y el resto del plan siguen su curso en el caller.
+    if (opts.sms && !this.sms.isEnabled()) {
+      this.logger.warn(
+        `[FASE3][MENSAJE] ${SMS_AUTOMATION_DISABLED_LOG} SMS omitido lead=${lead.id} template=${opts.smsKey || TEMPLATE_SMS_T0} call=${callId || '?'}`,
+      );
+    } else if (opts.sms) {
       const result = await this.sms.send({
         leadId: lead.id,
         phone: lead.phone,

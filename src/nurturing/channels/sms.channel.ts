@@ -20,6 +20,11 @@ import {
   PAUSE_ALL_AUTOMATIONS_LOG,
   isPauseAllAutomations,
 } from '../../outbound/pause-automations';
+import {
+  SMS_AUTOMATION_DISABLED_CODE,
+  SMS_AUTOMATION_DISABLED_LOG,
+  isSmsAutomationEnabled,
+} from '../sms-automation';
 
 /**
  * SMS (Twilio). Preferencia: Content Template aprobado para SMS
@@ -72,7 +77,24 @@ export class SmsChannel implements NurturingChannel {
     return v || undefined;
   }
 
+  /** Gate de configuración (SMS_AUTOMATION_ENABLED). Sin definir = activo. */
+  isEnabled(): boolean {
+    return isSmsAutomationEnabled(this.config.get('SMS_AUTOMATION_ENABLED'));
+  }
+
   async send(payload: ChannelSendPayload): Promise<ChannelSendResult> {
+    // Primer control: sin Twilio, sin mock y sin CommunicationLog cuando está off.
+    if (!this.isEnabled()) {
+      this.logger.warn(
+        `${SMS_AUTOMATION_DISABLED_LOG} SMS omitido lead=${payload.leadId} stepRun=${payload.stepRunId}`,
+      );
+      return {
+        success: false,
+        error: SMS_AUTOMATION_DISABLED_CODE,
+        skipped: SMS_AUTOMATION_DISABLED_CODE,
+      };
+    }
+
     if (isPauseAllAutomations(this.config.get('PAUSE_ALL_AUTOMATIONS'))) {
       this.logger.warn(
         `${PAUSE_ALL_AUTOMATIONS_LOG} SMS bloqueado lead=${payload.leadId} stepRun=${payload.stepRunId}`,

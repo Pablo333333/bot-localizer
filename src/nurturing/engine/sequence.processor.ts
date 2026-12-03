@@ -16,6 +16,7 @@ import { EnrollmentsService } from '../enrollments/enrollments.service';
 import { alreadyHandledAdReason } from './already-handled-ad';
 import { sheetRowSaysPropertyUnavailable } from '../followup/property-unavailable';
 import { ChannelRegistry } from '../channels/channel.registry';
+import type { ChannelSendResult } from '../channels/channel.interface';
 import { LeadStatus as AppLeadStatus, TERMINAL_LEAD_STATUSES } from '../enums';
 import {
   NURTURING_PHASE3_DISABLED_LOG,
@@ -219,7 +220,7 @@ export class SequenceProcessor extends WorkerHost {
       `[FASE3][COLA] disparando channel=${stepRun.step.channel} template=${stepRun.step.templateKey} lead=${lead.id} phone=${lead.phone} stepRun=${stepRunId}`,
     );
 
-    let result;
+    let result: ChannelSendResult;
     try {
       result = await adapter.send({
         leadId: lead.id,
@@ -237,6 +238,15 @@ export class SequenceProcessor extends WorkerHost {
         `[FASE3][COLA] channel.send excepción stepRun=${stepRunId} channel=${stepRun.step.channel} lead=${lead.id}: ${errorMessage}`,
       );
       result = { success: false as const, error: errorMessage };
+    }
+
+    if (!result.success && result.skipped) {
+      await this.markSkipped(stepRunId, result.skipped);
+      await this.maybeCompleteEnrollment(enrollmentId);
+      this.logger.log(
+        `[FASE3][COLA] stepRun=${stepRunId} channel=${stepRun.step.channel} omitido (${result.skipped}) lead=${lead.id}`,
+      );
+      return { status: 'skipped' };
     }
 
     if (!result.success) {

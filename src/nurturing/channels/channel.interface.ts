@@ -22,6 +22,12 @@ export interface ChannelSendResult {
    * El processor marca el stepRun como failed sin saturar BullMQ.
    */
   permanent?: boolean;
+  /**
+   * El canal está desactivado por configuración (p.ej. SMS_AUTOMATION_ENABLED=false).
+   * No es un fallo: el processor marca el stepRun como skipped, sin reintentos
+   * ni ExecutionErrorLog.
+   */
+  skipped?: string;
 }
 
 export interface NurturingChannel {
